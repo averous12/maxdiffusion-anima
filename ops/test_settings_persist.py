@@ -1,9 +1,13 @@
-"""Settings must survive a page reload, not just live in Gradio's per-session State.
+"""Settings must live in the browser, per user -- not on the shared server.
 
-Reported bug: the prompt kept reverting to the hardcoded FERN default on the same
-device and domain. Gradio State is per browser session, so a reload produced an empty
-State and every component fell back to its build-time value. Settings are now written
-to ui_settings.json and read back when the session starts empty.
+The UI is meant to be shared (friends, no auth), so anything stored server-side is shared
+state: one person's prompt would overwrite everyone else's. Settings therefore live in
+Gradio's BrowserState (localStorage), and this suite pins that down:
+
+  * the settings component is a BrowserState keyed on a stable storage key
+  * nothing is written to a server-side settings file
+  * a browser with no stored state gets the build defaults, never another user's values
+  * a browser with stored state gets its own values back
 
 Run: python ops/test_settings_persist.py
 """
@@ -11,7 +15,6 @@ Run: python ops/test_settings_persist.py
 import json
 import os
 import sys
-import tempfile
 
 CONTENT = os.environ.setdefault("ANIMA_CONTENT_ROOT",
                                 os.path.join(os.environ.get("TEMP", "/tmp"), "anima_ui_settings"))
@@ -22,69 +25,83 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import anima_gradio_ui as ui  # noqa: E402
 
-
-def _use_temp_settings():
-    d = tempfile.mkdtemp(prefix="anima_settings_")
-    ui.SETTINGS_PATH = os.path.join(d, "ui_settings.json")
-    return ui.SETTINGS_PATH
+VALS = ["my prompt", "my neg", "a1111", "tag1, tag2", 12, 5.5,
+        -1, 0, 1, 1, 1, "1.0 MP", 1024, 1024]
 
 
-def test_save_writes_to_disk():
-    path = _use_temp_settings()
-    vals = ["my prompt", "my neg", "a1111", "tag1, tag2", 12, 5.5,
-            -1, 0, 1, 1, 1, "1.0 MP", 1024, 1024]
-    out = ui.save_settings(*vals)
-    assert out["prompt"] == "my prompt", out
-    assert os.path.exists(path), "settings file was not written"
-    on_disk = json.load(open(path, encoding="utf-8"))
-    assert on_disk["prompt"] == "my prompt"
-    assert on_disk["prompt_style"] == "a1111"
-    print("save writes the full setting set to disk")
+def _walk_find(obj, needle):
+  """Find a value/type name anywhere in the app config, tolerating non-JSON values."""
+  if isinstance(obj, dict):
+    for k, v in obj.items():
+      if isinstance(v, str) and needle in v:
+        return True
+      if k == "storage_key" and v == needle:
+        return True
+      if _walk_find(v, needle):
+        return True
+  elif isinstance(obj, (list, tuple)):
+    return any(_walk_find(v, needle) for v in obj)
+  elif isinstance(obj, str):
+    return needle in obj
+  return False
 
 
-def test_fresh_session_restores_from_disk():
-    _use_temp_settings()
-    vals = ["survives reload", "neg here", "safe", "", 8, 4.0, 7, 0, 1, 1, 1, "1.0 MP", 1024, 1024]
-    ui.save_settings(*vals)
-    # A new browser session arrives with an empty State.
-    restored = ui.restore_settings({})
-    got = {k: v.get("value") for k, v in zip(ui.SETTING_KEYS, restored) if isinstance(v, dict)}
-    assert got.get("prompt") == "survives reload", got
-    assert got.get("prompt_style") == "safe", got
-    print("fresh session recovers the last prompt from disk (no Fern override)")
+def test_settings_use_browser_storage():
+  demo = ui.build()
+  cfg = demo.get_config_file()
+  assert _walk_find(cfg, "anima_settings_v1"), "browser storage key missing from the app config"
+  assert _walk_find(cfg, "browserstate"), "settings component is not a BrowserState"
+  print("settings component is BrowserState(localStorage) with a stable key")
 
 
-def test_no_file_means_build_defaults():
-    _use_temp_settings()  # temp dir with no file written
-    restored = ui.restore_settings({})
+def test_nothing_is_written_server_side():
+  out = ui.save_settings(*VALS)
+  assert out["prompt"] == "my prompt", out
+  # A shared server must not accumulate one file of everybody's prompts.
+  leftovers = [f for f in os.listdir(CONTENT) if "ui_settings" in f]
+  assert not leftovers, f"server-side settings file appeared: {leftovers}"
+  assert not hasattr(ui, "SETTINGS_PATH"), "disk settings path still wired"
+  print("save_settings keeps state client-side; no shared file written")
+
+
+def test_save_returns_every_key():
+  out = ui.save_settings(*VALS)
+  assert set(out) == set(ui.SETTING_KEYS), (set(ui.SETTING_KEYS) - set(out))
+  assert out["prompt_style"] == "a1111"
+  print(f"save_settings returns all {len(ui.SETTING_KEYS)} setting keys")
+
+
+def test_new_browser_gets_defaults_not_someone_elses_prompt():
+  # BrowserState hands over None for a browser that has stored nothing yet.
+  for empty in (None, {}):
+    restored = ui.restore_settings(empty)
     assert len(restored) == len(ui.SETTING_KEYS)
-    # gr.update() with no value leaves the component at its build-time value.
-    assert all(v.get("value") is None for v in restored), restored[:2]
-    print("no saved file -> components keep their built-in defaults")
+    # No value -> the component keeps its build-time default (the stock prompt).
+    assert all(v.get("value") is None for v in restored), empty
+  print("browser with no stored state -> build defaults, never another user's prompt")
 
 
-def test_build_uses_saved_prompt():
-    _use_temp_settings()
-    vals = ["prompt from disk", "n", "comfy", "", 20, 4.5, -1, 0, 1, 1, 1, "1.0 MP", 1024, 1024]
-    ui.save_settings(*vals)
-    demo = ui.build()
-    cfg = demo.get_config_file()
-    prompts = [c["props"].get("value") for c in cfg.get("components", [])
-               if (c.get("props") or {}).get("label") == "Prompt"]
-    assert prompts and prompts[0] == "prompt from disk", prompts
-    print("build() paints the saved prompt on first render")
+def test_stored_state_is_restored_per_browser():
+  stored = dict(zip(ui.SETTING_KEYS, VALS))
+  restored = ui.restore_settings(stored)
+  got = {k: v.get("value") for k, v in zip(ui.SETTING_KEYS, restored)}
+  assert got["prompt"] == "my prompt", got
+  assert got["prompt_style"] == "a1111", got
+  assert got["steps"] == 12, got
+  print("a browser's own stored state comes back intact")
 
 
 if __name__ == "__main__":
-    tests = [test_save_writes_to_disk, test_fresh_session_restores_from_disk,
-             test_no_file_means_build_defaults, test_build_uses_saved_prompt]
-    failed = 0
-    for t in tests:
-        try:
-            t()
-            print(f"PASS {t.__name__}")
-        except AssertionError as e:
-            failed += 1
-            print(f"FAIL {t.__name__}: {e}")
-    print(f"SETTINGS_PERSIST {len(tests) - failed}/{len(tests)}")
-    sys.exit(1 if failed else 0)
+  tests = [test_settings_use_browser_storage, test_nothing_is_written_server_side,
+           test_save_returns_every_key, test_new_browser_gets_defaults_not_someone_elses_prompt,
+           test_stored_state_is_restored_per_browser]
+  failed = 0
+  for t in tests:
+    try:
+      t()
+      print(f"PASS {t.__name__}")
+    except AssertionError as e:
+      failed += 1
+      print(f"FAIL {t.__name__}: {e}")
+  print(f"SETTINGS_BROWSER {len(tests) - failed}/{len(tests)}")
+  sys.exit(1 if failed else 0)
