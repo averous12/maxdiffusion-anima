@@ -1738,6 +1738,8 @@ def progress_bar_html(pct, text=""):
 SETTING_KEYS = ["prompt", "neg", "prompt_style", "tags", "steps", "guidance",
                 "seed", "preview_every", "batch_count", "aspect_w", "aspect_h",
                 "mp_target", "width", "height"]
+# Persisted next to the request/progress files so it survives UI and server restarts.
+SETTINGS_PATH = os.path.join(CONTENT, "ui_settings.json")
 
 
 def apply_size(aw, ah, mp, w, h):
@@ -1761,11 +1763,32 @@ def pick_preset(name):
 
 
 def save_settings(*vals):
-    return {k: v for k, v in zip(SETTING_KEYS, vals)}
+    data = {k: v for k, v in zip(SETTING_KEYS, vals)}
+    # Gradio State is per browser session, so a reload or a new tab dropped every value
+    # back to the build-time defaults (including the hardcoded FERN prompt). Persist to
+    # disk so the same device/browser keeps its prompt across reloads and UI restarts.
+    try:
+        _atomic_json(SETTINGS_PATH, data)
+    except Exception:
+        pass
+    return data
+
+
+def load_saved_settings():
+    """Last settings written to disk, or {} when there are none."""
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def restore_settings(saved):
     import gradio as gr
+    if not isinstance(saved, dict) or not saved:
+        # Fresh session: recover the last real values from disk before falling back.
+        saved = load_saved_settings()
     if not isinstance(saved, dict):
         return [gr.update() for _ in SETTING_KEYS]
     return [gr.update() if saved.get(name) is None else gr.update(value=saved[name])
@@ -1778,6 +1801,9 @@ def build():
     # A boot may have outlived a UI restart (watchdog): adopt it so the tracker
     # and the Generate lock survive the process swap.
     _resume_reboot()
+    # First paint must already show the last used prompt, not the hardcoded default:
+    # demo.load restores afterwards, but that is a round trip after render.
+    _saved = load_saved_settings()
 
     w0, h0 = size_for_aspect(1, 1, MP_TARGETS["1.0 MP"])
 
@@ -1786,10 +1812,10 @@ def build():
         # prompt naturally comes first, followed by the result.
         with gr.Row(elem_id="anima-main"):
             with gr.Column(scale=1, elem_id="anima-prompt-column"):
-                prompt = gr.Textbox(value=FERN_PROMPT, lines=5, label="Prompt",
+                prompt = gr.Textbox(value=_saved.get("prompt") or FERN_PROMPT, lines=5, label="Prompt",
                                     placeholder="Describe the image — (stronger:1.3) "
                                                 "and [from:to:0.5] also work")
-                neg = gr.Textbox(value=FERN_NEG, lines=2,
+                neg = gr.Textbox(value=_saved.get("neg") or FERN_NEG, lines=2,
                                  label="What to avoid")
                 with gr.Row(elem_id="anima-actions"):
                     btn = gr.Button("Generate", variant="primary", size="lg", scale=4)

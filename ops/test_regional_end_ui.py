@@ -61,8 +61,8 @@ def _components(demo):
 
 def test_slider_exists_with_0_35_default():
   props = _components(ui.build())
-  assert "Regional routing window" in props, sorted(k for k in props if k)
-  slider = props["Regional routing window"]
+  assert "Regional window" in props, sorted(k for k in props if k)
+  slider = props["Regional window"]
   assert slider.get("value") == 0.35, slider.get("value")
   assert (slider.get("minimum"), slider.get("maximum")) == (0.1, 1.0), slider
   print("slider present with default 0.35 and range 0.1-1.0")

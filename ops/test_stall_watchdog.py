@@ -1,9 +1,8 @@
-"""Exercise the stall watchdog from the shipped server source.
+"""Exercise the stall watchdog from the shipped runtime module.
 
-The server embeds its program in a string (scripts/anima_aesthetic_server.py), so the
-watchdog cannot be imported normally. This extracts the real `_stall_watchdog` source
-from that string and runs it against stubs, which tests the code that actually ships
-rather than a re-implementation.
+The watchdog lives in src/maxdiffusion/runtime/pipeline.py. Importing that module boots
+the model, so this slices the real `_stall_watchdog` source out of the file and runs it
+against stubs -- testing the code that actually ships, not a re-implementation.
 
 Run: python ops/test_stall_watchdog.py
 """
@@ -13,16 +12,14 @@ import os
 import sys
 import time
 
-SERVER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                      "scripts", "anima_aesthetic_server.py")
+PIPELINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "src", "maxdiffusion", "runtime", "pipeline.py")
 
 
 def _embedded_program():
-  tree = ast.parse(open(SERVER, encoding="utf-8").read())
-  for node in tree.body:
-    if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "code" for t in node.targets):
-      return ast.literal_eval(node.value)
-  raise AssertionError("embedded server program not found")
+    """The watchdog now lives in a real module, so read that file's source directly."""
+    with open(PIPELINE, encoding="utf-8") as f:
+        return f.read()
 
 
 def _load_watchdog():

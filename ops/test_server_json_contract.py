@@ -1,21 +1,26 @@
-"""Server-private JSON sanitization tests; imports no TPU runtime."""
+"""Server-private JSON sanitization tests; imports no TPU runtime.
+
+The runtime moved out of the `code = r'''...'''` string into
+maxdiffusion.runtime.pipeline, so the function is sliced from that real module file
+instead of the old launcher script.
+"""
 import ast
 import os
 
-SERVER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                      "scripts", "anima_aesthetic_server.py")
+PIPELINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "src", "maxdiffusion", "runtime", "pipeline.py")
 
 
 def test_json_public_recursively_drops_private_handles_and_converts_numpy_scalars():
     import numpy as np
-    source = open(SERVER, encoding="utf-8").read()
+    source = open(PIPELINE, encoding="utf-8").read()
     marker = "def _json_public(value):"
     start = source.index(marker)
     end = source.index("\ndef write_prog", start)
     fn = ast.parse(source[start:end]).body[0]
     module = ast.Module(body=[fn], type_ignores=[])
     ns = {"np": np}
-    exec(compile(module, SERVER, "exec"), ns)
+    exec(compile(module, PIPELINE, "exec"), ns)
 
     class RuntimeArray:
         pass
