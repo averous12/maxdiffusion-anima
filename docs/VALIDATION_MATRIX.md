@@ -23,8 +23,8 @@ exist today.
 |---|---|---|---|---|
 | **LLLite** | 68 | 4 real checks: parity vs ComfyUI **2.742e-06** (828 tensors, 0 missing), scan≡loop **1.144e-05**, strength-0 bit-exact, adapter≡direct-apply bitwise | control changes the image (**643,837 px**, mean 39.7); step cost **2303–2341 ms** vs 1896 baseline | **best-covered, still incomplete** |
 | **SnapRef** | 145 | none — 20 `snapref_*` files in `ops/` are probes, not assertions | none | **unverified** |
-| **LoRA** | 112 | **none — zero tests anywhere** | none | **unverified, untested** |
-| **regional** | 49 | 2 UI-contract tests (mask editor → request JSON) | none | **unverified** |
+| **LoRA** | 118 | `ops/test_regional_lora.py`: runtime tree ≡ merged weights **2.38e-06** (fp32, all 16 modules) and **0.012 %** (bf16); combine/harmonize exact; plain + SnapRef forwards bit-identical to the pre-change baseline | none | **runtime + per-region path verified on CPU; the merge path still has no TPU run** |
+| **regional** | 55 | UI-contract tests (mask editor → request JSON, incl. the new Box LoRA field) plus the per-region LoRA equivalence and the 16 GB budget (7.07 GB at full load) | none — the scheduler itself has never produced a pixel | **unverified** |
 | **WebUI** | — | `build()` → 203 components, 23 wirings, 0.6 s; 3 contract tests (7/7, 4/4, 18/19) | **Colab CPU: HTTP 200, renders 6 tabs in Chromium, Generate writes a valid request** | **verified — UI layer only, no generation** |
 
 Two facts worth stating plainly:
@@ -83,9 +83,9 @@ just an action.
 | 3 | `lllite` through the **server** (not a driver) | image differs from plain at strength 1.0; **bit-identical** at strength 0 | the server path has never executed |
 | 4 | `lllite` pose adherence | generated pose matches the control map — judged visually against the repo's own example sheet | the actual open question; effect ≠ correctness |
 | 5 | `snapref` | reference character's features appear; no crash on encode/first-step | 145 runtime refs, zero runs |
-| 6 | `lora` | LoRA visibly changes output at scale 1.0, and `lora_swap` reuses the executable (no recompile) | zero tests exist; largest blind spot |
+| 6 | `lora` | LoRA visibly changes output at scale 1.0, and `lora_swap` reuses the executable (no recompile) | arithmetic now proven on CPU (tree ≡ merge); the *visible* effect and the hot-swap timing are still open |
 | 7 | `regional` | region prompts affect only their masks; `regional_end` window respected | 2 UI tests, no inference run |
-| 8 | `regional + snapref` | both effects visible, no crash | never run |
+| 8 | `regional + snapref` | both effects visible, no crash | never run. A box may also carry its own LoRA, which is rank-concatenated onto the adapter tree (CPU-proven arithmetic) |
 | 9 | `lllite + snapref` | both effects visible; no crash from the combined forward | jit exists, unit-tested, never executed |
 | 10 | `regional + lllite` | **rejected** with the supported-combinations message | proves the guard runs in the real request path, not just in a unit test |
 | 11 | WebUI **with the server** | submit from the browser, get an image back, progress + preview advance | the UI alone is verified on CPU (§6); the server half is not |

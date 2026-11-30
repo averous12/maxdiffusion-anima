@@ -107,12 +107,15 @@ EXPECTED_LORA_RANK = 32
 EXPECTED_TARGETS_ANIMA = 448
 
 # --- key patterns -----------------------------------------------------------
-# ComfyUI / AI-toolkit
+# Three producers, and the third one is the trap: a diffusers file saved via ComfyUI
+# carries ComfyUI's `lora_down`/`lora_up` names under the `diffusion_model.blocks.*`
+# namespace. Match either pair under either namespace, or those files silently report
+# "no transformer targets" (most real Anima LoRAs go through exactly that pipeline).
 _COMFY_RE = re.compile(
     r"^lora_unet_blocks_(\d+)_(.+?)\.(lora_down|lora_up|alpha)(\.weight)?$")
-# diffusers / PEFT (adaptive rank)
+# diffusers / PEFT (adaptive rank), either kind
 _DIFFUSERS_RE = re.compile(
-    r"^diffusion_model\.blocks\.(\d+)\.(.+?)\.(lora_A|lora_B|alpha)(\.weight)?$")
+    r"^diffusion_model\.blocks\.(\d+)\.(.+?)\.(lora_A|lora_B|lora_down|lora_up|alpha)(\.weight)?$")
 # Text-encoder adapter: not part of the diffusion transformer.
 _LLM_ADAPTER = "diffusion_model.llm_adapter."
 
@@ -189,9 +192,9 @@ def _index_lora(handle):
                 continue
             formats.add("diffusers")
             slot = _new_slot(targets, layer_idx, LORA_SUFFIX_TO_LINEN[suffix])
-            if kind == "lora_A":
+            if kind in ("lora_A", "lora_down"):
                 slot["down"] = key
-            elif kind == "lora_B":
+            elif kind in ("lora_B", "lora_up"):
                 slot["up"] = key
             else:
                 slot["alpha"] = float(np.asarray(handle.get_tensor(key)).reshape(-1)[0])

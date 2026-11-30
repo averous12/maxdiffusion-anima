@@ -27,6 +27,7 @@ import struct
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 LORA_DIR = os.environ.get("ANIMA_LORA_DIR", "/content/anima_lora")
@@ -206,8 +207,7 @@ def validate_safetensors(path):
     return len(h)
 
 
-def download(dl_url, target):
-    """Stream to target, publishing progress. Removes a partial file on failure."""
+def _download_headers(dl_url):
     hdrs = {"User-Agent": UA}
     # Gated HuggingFace repos need the Bearer token; the CivitAI token was
     # already folded into dl_url's query string by resolve_url.
@@ -217,9 +217,37 @@ def download(dl_url, target):
         # Some mirrors honour only the header and drop ?token= on redirect; sending both costs
         # nothing and keeps the token out of the redirect Location that ends up in error text.
         hdrs["Authorization"] = f"Bearer {CIVITAI_TOKEN}"
-    req = urllib.request.Request(dl_url, headers=hdrs)
+    return hdrs
+
+
+class _StripAuthOnRedirect(urllib.request.HTTPRedirectHandler):
+    """Drop Authorization when a redirect leaves the original host.
+
+    Measured on the real route: civitai answers the download URL with a 307 to an
+    R2/Cloudflare pre-signed URL, and urllib forwards every header to that target. R2 sees
+    an `Authorization` header next to its signed query string, assumes an AWS SigV4 request
+    and answers 400 `InvalidRequest` / `Missing x-amz-content-sha256` (403 from some mirror
+    hosts). The same URL with only a User-Agent returns 206, and so does the Bearer request
+    when the header is stripped at the hop -- so the header is the whole cause, and the
+    query `?token=` is what actually authorises the download.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            same_host = (urllib.parse.urlsplit(newurl).netloc
+                         == urllib.parse.urlsplit(req.full_url).netloc)
+            if not same_host:
+                new.remove_header("Authorization")
+        return new
+
+
+def download(dl_url, target):
+    """Stream to target, publishing progress. Removes a partial file on failure."""
+    req = urllib.request.Request(dl_url, headers=_download_headers(dl_url))
+    opener = urllib.request.build_opener(_StripAuthOnRedirect())
     tmp = target + ".part"
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with opener.open(req, timeout=60) as r:
         total = int(r.headers.get("Content-Length") or 0)
         ctype = (r.headers.get("Content-Type") or "").lower()
         if "text/html" in ctype:
