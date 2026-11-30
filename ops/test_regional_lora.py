@@ -186,6 +186,13 @@ def main():
     harm = rt.harmonize([tree32, tree_b])
     check("harmonized trees share one structure",
           rt.shape_key(harm[0]) == rt.shape_key(harm[1]))
+    # The shared width is the widest SINGLE tree. Summing ranks across trees used to
+    # turn four regions into one impossible request (480 > 256), even though no region
+    # ever applies two trees at once.
+    width = max(int(A.shape[-1]) for A, _B in [tree32["attn1"]["to_q"], tree_b["attn1"]["to_q"]])
+    check("harmonized rank is the widest single tree, not the sum",
+          int(harm[0]["attn1"]["to_q"][0].shape[-1]) == width,
+          f"width {int(harm[0]['attn1']['to_q'][0].shape[-1])} vs widest {width}")
     out_h0 = run(model, params, x, t, ctx, pad, lora=harm[0])
     out_h1 = run(model, params, x, t, ctx, pad, lora=harm[1])
     check("harmonize(tree A) == tree A", float(np.max(np.abs(out_h0 - out_tree))) < 1e-5,

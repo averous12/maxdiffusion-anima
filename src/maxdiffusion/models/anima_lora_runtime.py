@@ -31,12 +31,11 @@ ignored:
 * trees are cached by content key, so regions that name the same LoRA share one object
   (three regions, two LoRAs -> two trees, not three);
 * `harmonize` gives a request's trees one identical shape (max rank per target, zero
-  padded), which keeps XLA to a single executable instead of one compile per rank.  The
-  cap is 256 combined rank per target (ANIMA_REGIONAL_LORA_MAX_RANK): real Anima LoRAs
-  use adaptive rank, so a single file can already carry rank 128 on one projection and
-  two stacked files reach 192 -- above the old 128 cap, which refused a legitimate
-  request.  Measured on v5e1: one harmonized 28-layer tree is ~110 MB at rank 128 and
-  ~220 MB at the padded union of two stacks, so 256 stays inside the 16.9 GB budget;
+  padded), which keeps XLA to a single executable instead of one compile per rank.
+  The padded width is the WIDEST single region's rank, never the sum across regions:
+  regions each apply only their own tree, so their ranks must not add up. The cap is
+  256 per-target rank (ANIMA_REGIONAL_LORA_MAX_RANK), which covers two stacked
+  adaptive-rank files (combined rank 192 on one projection, measured on v5e1).
 * `LOraCache` keeps the authoritative copy on host RAM and device_put()s a tree only
   while a region that uses it is active, mirroring the SnapRef reference bank -- a
   region's window opens and closes once, so this is one transfer per activation, not
@@ -283,7 +282,11 @@ def harmonize(trees, max_rank=DEFAULT_MAX_RANK):
     inner_names = sorted({n for t in live for n in (t.get(outer) or {})})
     for name in inner_names:
       pairs = [t[outer][name] for t in live if (t.get(outer) or {}).get(name)]
-      rank = sum(int(A.shape[-1]) for A, _B in pairs)
+      # The widest SINGLE tree, not the sum: each region applies only its own delta, so
+      # two regions with rank 160 each never need a 320-wide executable. Summing them
+      # made four regions of real LoRAs trip the cap at 480 even though any one of them
+      # is 160. The pad only has to reach the biggest tree any region will hand over.
+      rank = max(int(A.shape[-1]) for A, _B in pairs)
       if rank > max_rank:
         raise RuntimeLoraError(
             f"regional LoRAs need rank {rank} on {outer}.{name} together, over the "
