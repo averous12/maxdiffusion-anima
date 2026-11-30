@@ -1146,6 +1146,12 @@ def save_u8(u8, path):
     """
     from PIL import Image
     img = Image.fromarray(u8)
+    # Clients write to an output directory the server has no guarantee of having
+    # created: a request asking for /content/stress_out/x.png ran the whole denoise
+    # and then died here. A directory costs one mkdir.
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     tmp = path + ".tmp.png"
     img.save(tmp)
     os.replace(tmp, path)
@@ -1902,8 +1908,18 @@ def boot():
     AESTHETIC_REPO = os.environ.get("ANIMA_AESTHETIC_REPO", "circlestone-labs/Anima").strip()
     AESTHETIC_FILE = os.environ.get("ANIMA_AESTHETIC_FILE",
                                     "split_files/diffusion_models/anima-aesthetic-v1.1.safetensors").strip()
+    # Only these four subfolders are ever read back out of the base snapshot: the two
+    # tokenizers, the Qwen3 text encoder (+ its config.json), and the VAE. The diffusers repo
+    # also ships transformer/ (3.91 GB) and text_conditioner/ (269 MB), but this server takes
+    # both from the single-file ComfyUI checkpoint (AESTHETIC_FILE), so downloading them is
+    # ~4.18 GB of dead transfer on every cold session. ANIMA_BASE_FULL=1 restores the whole
+    # snapshot for tooling that still reads the diffusers layout (generate_anima.py).
+    BASE_PATTERNS = ["tokenizer/*", "t5_tokenizer/*", "text_encoder/*", "vae/*"]
+    if os.environ.get("ANIMA_BASE_FULL", "").strip().lower() in ("1", "true", "yes"):
+        BASE_PATTERNS = None
     log(f"weight sources: base={BASE_REPO} | aesthetic={AESTHETIC_REPO}/{AESTHETIC_FILE}")
-    snapshot_dir = snapshot_download(BASE_REPO, cache_dir=HF_CACHE)
+    log(f"base fetch patterns: {BASE_PATTERNS or 'ALL (ANIMA_BASE_FULL)'}")
+    snapshot_dir = snapshot_download(BASE_REPO, cache_dir=HF_CACHE, allow_patterns=BASE_PATTERNS)
     aesthetic_snapshot = snapshot_download(AESTHETIC_REPO, cache_dir=HF_CACHE,
                                            allow_patterns=[AESTHETIC_FILE])
     aesthetic_path = os.path.join(CROOT, os.path.basename(AESTHETIC_FILE))
