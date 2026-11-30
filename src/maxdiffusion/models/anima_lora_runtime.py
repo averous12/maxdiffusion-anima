@@ -31,7 +31,12 @@ ignored:
 * trees are cached by content key, so regions that name the same LoRA share one object
   (three regions, two LoRAs -> two trees, not three);
 * `harmonize` gives a request's trees one identical shape (max rank per target, zero
-  padded), which keeps XLA to a single executable instead of one compile per rank;
+  padded), which keeps XLA to a single executable instead of one compile per rank.  The
+  cap is 256 combined rank per target (ANIMA_REGIONAL_LORA_MAX_RANK): real Anima LoRAs
+  use adaptive rank, so a single file can already carry rank 128 on one projection and
+  two stacked files reach 192 -- above the old 128 cap, which refused a legitimate
+  request.  Measured on v5e1: one harmonized 28-layer tree is ~110 MB at rank 128 and
+  ~220 MB at the padded union of two stacks, so 256 stays inside the 16.9 GB budget;
 * `LOraCache` keeps the authoritative copy on host RAM and device_put()s a tree only
   while a region that uses it is active, mirroring the SnapRef reference bank -- a
   region's window opens and closes once, so this is one transfer per activation, not
@@ -61,7 +66,7 @@ _UNSUPPORTED_PREFIXES = ("final_layer.", "time_embed", "norm_out", "x_embedder",
 # Any non-block module in a diffusers/PEFT LoRA: diffusion_model.<module>.(lora_A|lora_B|alpha)
 _EXTRA_RE = re.compile(r"^diffusion_model\.(.+?)\.(lora_A|lora_B|alpha)(\.weight)?$")
 
-DEFAULT_MAX_RANK = 128
+DEFAULT_MAX_RANK = 256
 
 
 class RuntimeLoraError(RuntimeError):

@@ -220,20 +220,24 @@ def main():
     act_gb = 4 * 4096 * 2048 * 2 * 8 / 2**30
     # Latents: 4 x 16 x 128 x 128 x 4 B
     lat_gb = 4 * 16 * 128 * 128 * 4 / 2**30
-    # 2 distinct LoRA trees resident while 4 regions are active; the real file measures
-    # 370.9 MB each at 28 layers / 16 targets / bf16.
-    per_tree_gb = 370.9 / 1024
-    tree_gb = 2 * per_tree_gb
-    headroom_gb = 1.5          # XLA scratch + pixel head + progress bookkeeping
-    total = params_gb + ref_gb + act_gb + lat_gb + tree_gb + headroom_gb
-    print(f"        params {params_gb:.2f} + refs(2x0.25MP) {ref_gb:.2f} + activations {act_gb:.2f} "
-          f"+ latents {lat_gb:.3f} + lora trees(2) {tree_gb:.2f} + headroom {headroom_gb:.2f} "
-          f"= {total:.2f} GB")
-    check("full load fits 16 GB", total < 16.0, f"{total:.2f} GB")
-    worst = params_gb + 28 * ref_tokens(0.25, 2) * 16 * 128 * 2 * 2 / 2**30 + act_gb \
-        + lat_gb + 4 * per_tree_gb + headroom_gb
-    print(f"        worst case, 4 regions x 2 LoRAs = 4 distinct trees: {worst:.2f} GB")
-    check("even 4 distinct trees fit", worst < 16.0, f"{worst:.2f} GB")
+    # Measured on the live v5e1 session with real files, not estimated:
+    #   one hot LoRA merge (448 targets) peaked at 13.54 GB of a 16.91 GB limit;
+    #   one harmonized 2-stack tree measured 219.6 MB on device.
+    # The worst realistic request is a fresh merge plus every region's tree resident.
+    per_tree_gb = 219.6 / 1024
+    trees = 4                       # 4 regions, all active at once, distinct stacks
+    merge_peak_gb = 13.54
+    headroom_gb = 1.5               # XLA scratch + pixel head + bookkeeping
+    worst = merge_peak_gb + trees * per_tree_gb
+    print(f"        merge peak {merge_peak_gb:.2f} GB + {trees} trees x "
+          f"{per_tree_gb*1024:.1f} MB = {worst:.2f} GB")
+    check("worst case (fresh merge + 4 resident trees) fits 16.9 GB", worst < 16.9,
+          f"{worst:.2f} GB")
+    plain_total = params_gb + ref_gb + act_gb + lat_gb + 2 * per_tree_gb + headroom_gb
+    print(f"        no-merge case: params {params_gb:.2f} + refs {ref_gb:.2f} + "
+          f"activations {act_gb:.2f} + latents {lat_gb:.3f} + trees(2) {2*per_tree_gb:.2f} "
+          f"+ headroom {headroom_gb:.2f} = {plain_total:.2f} GB")
+    check("steady state fits 16 GB", plain_total < 16.0, f"{plain_total:.2f} GB")
 
     print("H. edge case: base prompt LoRA + a different region LoRA + a region with none")
     # The global <lora:A> is merged into the weights, so it applies to every branch.
