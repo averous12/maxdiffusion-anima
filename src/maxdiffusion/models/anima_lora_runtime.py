@@ -64,6 +64,8 @@ _UNSUPPORTED_PREFIXES = ("final_layer.", "time_embed", "norm_out", "x_embedder",
                          "t_embedder", "proj_out", "llm_adapter")
 # Any non-block module in a diffusers/PEFT LoRA: diffusion_model.<module>.(lora_A|lora_B|alpha)
 _EXTRA_RE = re.compile(r"^diffusion_model\.(.+?)\.(lora_A|lora_B|alpha)(\.weight)?$")
+# Text-encoder LoRA keys (`lora_te`, `lora_te1`, `lora_te_layers`, `..._text_model_encoder`)
+_TE_RE = re.compile(r"(?:^|\.)lora_te1?(?:_|$)|text_model_encoder")
 
 DEFAULT_MAX_RANK = 256
 
@@ -107,6 +109,13 @@ def _index(handle):
       layer, suffix, kind = int(m.group(1)), _suffix_from_diffusers_module(m.group(2)), m.group(3)
       formats.add("diffusers")
     if suffix not in LORA_SUFFIX_TO_LINEN:
+      # Text-encoder LoRAs (`lora_te_...`, `lora_te1_...`, `lora_te1_text_model_...`,
+      # `lora_te_layers_...`) act on the conditioning stream, not the transformer. They
+      # have no home here, but naming them is what tells the operator "wrong stage"
+      # instead of "unknown file".
+      if _TE_RE.search(key):
+        unsupported.add("text encoder (" + key.rsplit(".", 2)[0][:16] + "…)")
+        continue
       unsupported.add(suffix)
       continue
     path = LORA_SUFFIX_TO_LINEN[suffix]
