@@ -26,6 +26,7 @@ from maxdiffusion.models.anima_text_conditioner_flax import (
     AnimaTextConditionerConfig, FlaxAnimaTextConditioner,
     convert_anima_aesthetic_adapter_weights)
 from maxdiffusion.models.anima_lora_flax import load_and_merge_anima_loras
+from maxdiffusion.models import anima_lora_runtime
 from maxdiffusion.models import anima_snapref_flax as anima_snapref
 from maxdiffusion.models import anima_regional
 from maxdiffusion.models import anima_pixel_head_flax as anima_pixel_head
@@ -50,6 +51,11 @@ import maxdiffusion.anima_prompt_control as prompt_control
 # functions (get_lllite, get_pixel_head, get_snapref_adapter) usable and testable without
 # loading 6.6 GB of weights -- and removes another ordering dependency on boot() having run.
 _LLLITE_CACHE = {}
+
+# Regional LoRA trees. The authoritative copy lives in host RAM and a device copy exists
+# only while a region that uses it is active, which is what keeps 4 regions x 2 LoRAs
+# inside 16 GB (see anima_lora_runtime.LoraTreeCache and ops/test_regional_lora.py).
+_LORA_TREES = anima_lora_runtime.LoraTreeCache()
 
 
 def log(msg):
@@ -576,20 +582,38 @@ def snapref_encode_latent(z):
     return _SNAPREF_ENC[key](z)
 
 
-def cfg_prediction(latents, timestep, context, neg_context, pad, guidance):
+def cfg_prediction(latents, timestep, context, neg_context, pad, guidance, lora=None):
+    """CFG, with an optional runtime LoRA tree.
+
+    `lora=None` is the plain path and stays bit-identical (no extra op, same executable).
+    A tree is a regional stack: one delta applied to both CFG branches, which is what
+    "this box uses this LoRA" means.
+    """
     t_vec = jnp.broadcast_to(timestep / jnp.float32(1000.0), (latents.shape[0],)).astype(jnp.float32)
-    nc = transformer_forward(t_params, latents, t_vec, context, pad)
-    nu = transformer_forward(t_params, latents, t_vec, neg_context, pad)
+    if lora is None:
+        nc = transformer_forward(t_params, latents, t_vec, context, pad)
+        nu = transformer_forward(t_params, latents, t_vec, neg_context, pad)
+    else:
+        # The reference-free branch of the SnapRef forward is exactly "forward with a
+        # runtime LoRA tree": same jitted body, refkv=None disables the reference half.
+        nc = snapref_target_forward(t_params, latents, t_vec, context, pad, lora, None, None)
+        nu = snapref_target_forward(t_params, latents, t_vec, neg_context, pad, lora, None, None)
     nc32 = nc.astype(jnp.float32)
     nu32 = nu.astype(jnp.float32)
     return nu32 + jnp.float32(guidance) * (nc32 - nu32)
 
 
-def _snapref_cache_key(ad, cfg, active, target_hw, megapixels, layout):
+def _snapref_cache_key(ad, cfg, active, target_hw, megapixels, layout, lora_key=None):
     """Content-keyed so the cache hits across generations.
 
     The API writes each upload to ref_<gen_id>_<i>.png, so a path-based key never matches
     twice even for byte-identical images. Hash the bytes instead.
+
+    The key also carries the merged LoRA set and (for a region) that region's own runtime
+    LoRA tree. Reference K/V is the output of a forward pass, so it is only valid for the
+    weights that produced it: without these two terms a LoRA hot-swap -- or a second
+    region using the same reference images but a different LoRA -- would silently reuse
+    keys from the wrong weights.
     """
     refs = []
     for path, weight in active:
@@ -600,13 +624,18 @@ def _snapref_cache_key(ad, cfg, active, target_hw, megapixels, layout):
             digest = None
         refs.append((digest, float(weight)))
     payload = repr((ad.path, target_hw, layout, megapixels, cfg.get("mode") or "cs",
-                    cfg.get("ref_caption") or "", cfg.get("strength", 0.0), refs)).encode()
+                    cfg.get("ref_caption") or "", cfg.get("strength", 0.0), refs,
+                    _lora_merge_key(), lora_key)).encode()
     return hashlib.sha256(payload).hexdigest()
 
 
 def clear_snapref_runtime():
     """Release request-scoped reference K/V without evicting reusable XLA executables."""
     _SNAPREF_STATE["kv"] = None
+    # Regional LoRA trees followed the same lifecycle as the reference banks: resident
+    # only while a region that uses them is open. Anything left over after a run (an
+    # exception mid-loop, a batch that ended early) goes back to host RAM here.
+    globals().get("_LORA_TREES") and _LORA_TREES.release_all()
     gc.collect()
 
 
@@ -733,7 +762,7 @@ def _snapref_cond_tensor(text):
                         jnp.asarray(t5ids), jnp.asarray(t5mask))
 
 
-def prepare_snapref(cfg, target_hw):
+def prepare_snapref(cfg, target_hw, lora_key=None):
     """Encode the reference(s) once per run: one reference pass, cached per-block K/V."""
     t0 = time.perf_counter()
     ad = get_snapref_adapter(cfg.get("adapter"))
@@ -773,7 +802,8 @@ def prepare_snapref(cfg, target_hw):
         log(f"SnapRef separate layout: canonical reference canvas {canvas_size[0]}x{canvas_size[1]}")
     caption = str(cfg.get("ref_caption") or "")
     mode_vec = ad.mode_vector(mode)
-    cache_key = _snapref_cache_key(ad, cfg, active, target_hw, megapixels, layout)
+    cache_key = _snapref_cache_key(ad, cfg, active, target_hw, megapixels, layout,
+                                   lora_key=lora_key)
     cached = _SNAPREF_HOST_CACHE.get(cache_key)
     if cached is not None:
         # LRU touch without retaining any device arrays.
@@ -856,6 +886,77 @@ def prepare_snapref(cfg, target_hw):
             ][:len(records)]}
 
 
+def _lora_merge_key():
+    """Identity of the LoRA set currently merged into the weights.
+
+    SnapRef's reference K/V is produced by a forward pass, so it is only valid for the
+    weights that produced it: a prompt-triggered hot swap between two generations must
+    invalidate it, or the second generation reuses keys from the un-LoRA'd model.
+    """
+    return tuple(sorted((os.path.basename(str(p)), round(float(s), 6))
+                        for p, s in (globals().get("_LORA_SPECS") or [])))
+
+
+def _resolve_region_loras(regions, num_layers):
+    """Resolve each region's LoRA names, load their trees, harmonize to one structure.
+
+    Returns (keys, note). `keys[i]` is the host-cache key for region i, or None. Loading
+    happens here (once per distinct stack) rather than at activation because the shared
+    structure has to be known before the first step compiles.
+    """
+    installed = installed_lora_files()
+    index = prompt_control.lora_index(installed)
+    per_region, unresolved = [], {}
+    for i, region in enumerate(regions):
+        specs = []
+        for entry in region.get("lora") or []:
+            if isinstance(entry, dict):
+                name, scale = entry.get("name"), float(entry.get("scale", 1.0))
+            else:
+                name, scale = entry, 1.0
+            path = prompt_control.resolve_lora_name(name, index)
+            if not path:
+                unresolved.setdefault(str(name), []).append(i)
+                continue
+            specs.append((path, scale))
+        per_region.append(specs)
+    note = {"regional_lora": [], "regional_lora_unresolved": unresolved}
+    if not any(per_region):
+        if unresolved:
+            log("WARNING: regional prompts name LoRA(s) that are not installed: "
+                + ", ".join(f"{n} (region {i + 1})" for n, idxs in unresolved.items()
+                            for i in idxs[:1])
+                + f" (searched {', '.join(LORA_DIRS)})")
+        return [None] * len(regions), note
+    keys = [_LORA_TREES.prepare(specs, num_layers=num_layers) if specs else None
+            for specs in per_region]
+    keys = _LORA_TREES.harmonize_keys(keys)
+    for i, region in enumerate(regions):
+        region["_lora_key"] = keys[i]
+    for name, idxs in unresolved.items():
+        log(f"WARNING: region LoRA {name!r} is not installed; region(s) "
+            f"{[i + 1 for i in idxs]} run without it (searched {', '.join(LORA_DIRS)})")
+    note["regional_lora"] = [
+        {"region": i + 1, "names": [e.get("name") for e in (r.get("lora") or [])],
+         "scale": [e.get("scale") for e in (r.get("lora") or [])],
+         "loaded": bool(keys[i])}
+        for i, r in enumerate(regions) if r.get("lora")]
+    for i, r in enumerate(regions):
+        for entry in r.get("lora") or []:
+            name = entry.get("name") if isinstance(entry, dict) else entry
+            _path = prompt_control.resolve_lora_name(name, index)
+            if _path:
+                _rep = _LORA_TREES.report_for(_path)
+                if _rep and _rep.get("unsupported"):
+                    log(f"regional LoRA {os.path.basename(_path)}: "
+                        f"{len(_rep['unsupported'])} module(s) outside the scanned blocks "
+                        f"are ignored, same as the merge path: "
+                        f"{', '.join(_rep['unsupported'][:4])}")
+                    break
+    log(_LORA_TREES.describe())
+    return keys, note
+
+
 def prepare_regional(regions, target_hw, steps, style, tags, seed, default_negative="",
                      common=None, global_snapref=None):
     """Prepare regional text; SnapRef K/V is deliberately lazy per active interval."""
@@ -889,16 +990,19 @@ def prepare_regional(regions, target_hw, steps, style, tags, seed, default_negat
 
 
 def regional_prediction(latents, timestep, pad, guidance, region):
-    """One region's scheduled CFG prediction; its SnapRef bank is independent."""
+    """One region's scheduled CFG prediction; its SnapRef bank and LoRA tree are its own."""
     pos = region["pos_ctxs"][region["pos_map"][region["_step"]]]
     neg = region["neg_ctxs"][region["neg_map"][region["_step"]]]
+    tree = region.get("_lora_tree")
     snap = region.get("snapcfg")
     if snap:
-        return snapref_cfg_prediction(latents, timestep, pos, neg, pad, guidance, snap)
-    return cfg_prediction(latents, timestep, pos, neg, pad, guidance)
+        return snapref_cfg_prediction(latents, timestep, pos, neg, pad, guidance, snap,
+                                      extra_lora=tree)
+    return cfg_prediction(latents, timestep, pos, neg, pad, guidance, lora=tree)
 
 
-def snapref_cfg_prediction(latents, timestep, context, neg_context, pad, guidance, cfg):
+def snapref_cfg_prediction(latents, timestep, context, neg_context, pad, guidance, cfg,
+                           extra_lora=None):
     """CFG along the SnapRef branches, then the documented post-CFG steps.
 
     Off (the trained default): only the positive branch reads the reference, so cfg pushes
@@ -911,6 +1015,16 @@ def snapref_cfg_prediction(latents, timestep, context, neg_context, pad, guidanc
     cache = (cfg.get("_kv") if cfg.get("_kv") is not None else _SNAPREF_STATE["kv"])
     ad = get_snapref_adapter(cfg.get("adapter"))
     lora = ad.lora_tree("tgt", cfg.get("mode") or "cs")
+    if extra_lora is not None:
+        # A region carries both a reference and its own style LoRA: the two deltas are
+        # summed by concatenating ranks, which is exact. Computed once per region and
+        # parked on the cfg dict -- doing it inside this per-step function would allocate
+        # a fresh ~370 MB tree on every denoise step.
+        cached = cfg.get("_lora_combined")
+        if cached is None or cached[0] is not extra_lora:
+            cached = (extra_lora, anima_lora_runtime.combine(lora, extra_lora))
+            cfg["_lora_combined"] = cached
+        lora = cached[1]
     sizes = list(cfg["_sizes"])
     biases = [anima_snapref.reference_biases(cfg.get("strength", 0.0), cfg["_weights"])[i]
               for i in range(len(cfg["_weights"]))]
@@ -1258,6 +1372,14 @@ def handle_request(d, gen_id):
                 if BATCH > 1:
                     _r["pos_ctxs"] = [jnp.repeat(c, BATCH, axis=0) for c in _r["pos_ctxs"]]
                     _r["neg_ctxs"] = [jnp.repeat(c, BATCH, axis=0) for c in _r["neg_ctxs"]]
+            # Per-region LoRA stacks live in host RAM until their region opens; loading
+            # here (not at activation) is what lets the whole request share one compiled
+            # structure. A region with no LoRA keeps the plain forward.
+            _region_lora_keys, _region_lora_note = _resolve_region_loras(
+                regional_info, int(getattr(transformer, "layers", 28) or 28))
+            _lora_note = {**_lora_note, **_region_lora_note}
+            for _r, _k in zip(regional_info, _region_lora_keys):
+                _r["_lora_key"] = _k
         # (B,512,1024), pad (B,1,H,W). The padding mask is concatenated channel-wise inside the
         # transformer, so its batch dim must equal the latents' batch dim.
         latents = jnp.asarray(np.concatenate(
@@ -1374,15 +1496,27 @@ def handle_request(d, gen_id):
                         _old_snap.pop("_kv", None)
                         _old_snap.pop("_sizes", None)
                         _old_snap.pop("_weights", None)
+                        # The combined adapter+LoRA tree is a device array the size of a
+                        # full tree; dropping it here is what keeps only the OPEN regions'
+                        # LoRAs resident.
+                        _old_snap.pop("_lora_combined", None)
+                        _old.pop("_lora_tree", None)
+                        if _old.get("_lora_key"):
+                            _LORA_TREES.release(_old["_lora_key"])
                         regional_active.pop(_ri, None)
                     if _leaving:
                         _SNAPREF_STATE["kv"] = None
                         gc.collect()
                     for _ri in sorted(_entering):
                         _entry = regional_info[_ri]
+                        _key = _entry.get("_lora_key")
+                        if _key and _entry.get("_lora_tree") is None:
+                            _entry["_lora_tree"] = _LORA_TREES.attach(_key)
+                            log(f"region {_ri + 1}: LoRA tree on device "
+                                f"({anima_lora_runtime.tree_bytes(_entry['_lora_tree']) / 2**20:.1f} MB)")
                         _snapcfg = _entry.get("snapcfg")
                         if _snapcfg and _snapcfg.get("images"):
-                            _info = prepare_snapref(_snapcfg, (H, W))
+                            _info = prepare_snapref(_snapcfg, (H, W), lora_key=_key)
                             _snapcfg["_sizes"] = _info["sizes"]
                             _snapcfg["_weights"] = _info["weights"]
                         regional_active[_ri] = _entry

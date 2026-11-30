@@ -33,9 +33,9 @@ def png(path):
     Image.new("RGB", (8, 8), (120, 30, 30)).save(path)
 
 
-def slot(enabled=True, prompt="1girl, red coat", negative="", x=0.0, y=0.0, w=0.5, h=1.0,
+def slot(enabled=True, prompt="1girl, red coat", negative="", loras="", x=0.0, y=0.0, w=0.5, h=1.0,
          start=0.0, end=1.0, mode="char", ref1=None, ref2=None, ref3=None, weights=""):
-    return [enabled, prompt, negative, x, y, w, h, start, end, mode,
+    return [enabled, prompt, negative, loras, x, y, w, h, start, end, mode,
             ref1, ref2, ref3, weights]
 
 
@@ -83,6 +83,29 @@ def test_negative_only_when_present():
           "negative_prompt" not in rui.assemble(slot(negative="  "))[0])
     regions = rui.assemble(slot(negative="bad hands"))
     check("negative carried", regions[0]["negative_prompt"] == "bad hands")
+
+
+def test_per_box_lora():
+    """A box's LoRA is forwarded as text and canonicalised by the server."""
+    from maxdiffusion.models import anima_regional as ar
+    regions = rui.assemble(slot(loras="aesthetic:0.8, charb"))
+    check("box lora forwarded", regions[0].get("lora") == "aesthetic:0.8, charb",
+          str(regions[0].get("lora")))
+    check("blank box lora adds no key", "lora" not in rui.assemble(slot())[0])
+    normalized = ar.normalize_schedule(regions, maximum=16)
+    check("server canonicalises box lora",
+          normalized[0]["lora"] == [{"name": "aesthetic", "scale": 0.8},
+                                    {"name": "charb", "scale": 1.0}],
+          str(normalized[0]["lora"]))
+    # A tag in the box prompt is the other spelling, and must not reach the encoder.
+    tagged = ar.normalize_schedule(rui.assemble(slot(prompt="1girl, <lora:x:0.5>")), maximum=16)
+    check("tag in box prompt is stripped",
+          "<lora" not in tagged[0]["prompt"] and tagged[0]["lora"] == [{"name": "x", "scale": 0.5}],
+          f"{tagged[0]['prompt']!r} {tagged[0]['lora']}")
+    # A box with no LoRA of its own keeps an empty list, not None: the server uses it to
+    # decide "no runtime tree" and leaves that region on the globally merged weights.
+    plain = ar.normalize_schedule(rui.assemble(slot()), maximum=16)
+    check("box without lora has an empty stack", plain[0]["lora"] == [], str(plain[0]["lora"]))
 
 
 def test_wire_shape_matches_server():

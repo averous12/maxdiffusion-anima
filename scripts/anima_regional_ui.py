@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 
-FIELDS = ("enabled", "prompt", "negative", "x", "y", "w", "h",
+FIELDS = ("enabled", "prompt", "negative", "loras", "x", "y", "w", "h",
           "start", "end", "mode", "ref1", "ref2", "ref3", "weights")
 
 DEFAULT_MP = 0.25
@@ -35,6 +35,11 @@ def build_slots(count: int = 4):
                                 placeholder="1girl, solo, red raincoat, night city background",
                                 info="The common block above is prepended to this.")
             negative = gr.Textbox(lines=1, label="Box negative (optional)")
+            loras = gr.Textbox(
+                lines=1, label="Box LoRA (optional)",
+                placeholder="name:0.8, other:0.6 — blank means none",
+                info="Applied only inside this box, on top of any LoRA the main prompt "
+                     "merges. Tags like <lora:name:0.8> in the box prompt work too.")
             with gr.Row():
                 x = gr.Number(value=0.0, label="x", minimum=0.0, maximum=1.0, step=0.01)
                 y = gr.Number(value=0.0, label="y", minimum=0.0, maximum=1.0, step=0.01)
@@ -47,7 +52,7 @@ def build_slots(count: int = 4):
             weights = gr.Textbox(value="", label="Ref weights",
                                  placeholder="1.0, 0.8 — blank means all 1.0")
         slots.append({name: comp for name, comp in zip(FIELDS, (
-            enabled, prompt, negative, x, y, w, h, start, end, mode,
+            enabled, prompt, negative, loras, x, y, w, h, start, end, mode,
             ref1, ref2, ref3, weights))})
     return slots
 
@@ -118,6 +123,11 @@ def assemble(values, include_refs: bool = True):
         negative = (d.get("negative") or "").strip()
         if negative:
             region["negative_prompt"] = negative
+        # Server-side parsing turns this into the canonical {"name","scale"} list; the
+        # editor only forwards the text so one grammar (tags, colons, clamping) is shared.
+        loras = (d.get("loras") or "").strip()
+        if loras:
+            region["lora"] = loras
         images = [p for p in (d.get("ref1"), d.get("ref2"), d.get("ref3")) if p]
         if images:
             region["snapref"] = {

@@ -25,6 +25,9 @@ reproducibility) from **scratch** (superseded, safe to delete).
 | `lllite_full_forward.py` | the real transformer forward with LLLite; effect linear in strength (set `LL_LAYERS=28` for production depth) |
 | `lllite_block_hook.py` | block-level hook wiring |
 | `test_server_json_contract.py`, `test_decode_ui_contract.py`, `test_help_content.py`, `test_regional_editor.py`, `test_regional_end_ui.py`, `test_stall_watchdog.py` | server/UI contracts and the watchdog |
+| `test_regional_lora.py` | per-region LoRA: runtime tree ≡ merged weights (**2.4e-06** fp32, **0.012 %** bf16), two stacks on one box, rank padding, host/device lifecycle, base-prompt-LoRA + box-LoRA + box-with-none, and the 16 GB full-load budget (**7.07 GB**, worst case 7.79 GB). Pure CPU |
+| `_baseline_check.py` | the shared forward is **bit-identical** to the pre-regional-LoRA baseline on both existing paths (plain + SnapRef adapter). Pure CPU |
+| `_wiring_probe.py`, `_resolve_probe.py` | the wiring `test_regional_lora.py` depends on: plain CFG grows no `lora=` kwarg, a region tree reaches the forward, names resolve to files, unknown names are reported. Pure CPU |
 
 ## Tooling — used, load-bearing
 

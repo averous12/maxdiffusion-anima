@@ -3,11 +3,28 @@
 A region is a normalized box plus a prompt schedule. The server owns the expensive
 conditioning and SnapRef preparation; this module only validates the public shape,
 selects active regions, and builds latent-grid masks.
+
+LoRA in a region
+----------------
+A region may name its own LoRA stack, and unlike the global merge that stack is applied
+at run time, so it can differ from box to box. Two spellings, both accepted:
+
+  * `<lora:name:0.8>` inside the region's prompt or negative. The tag is stripped before
+    the text is encoded -- leaving it in would feed the encoder literal "<lora:...>"
+    tokens, which is exactly what used to happen to region prompts.
+  * an explicit `lora` / `loras` field: a string ("a:0.8, b"), a list of strings, or a
+    list of objects ({"name": "a", "scale": 0.8}).
+
+Precedence is common block < prompt tags < explicit field, last one per name wins, which
+matches how the global prompt treats a repeated tag. Names are NOT resolved here: this
+module stays pure, and the server resolves them against the installed files.
 """
 from __future__ import annotations
 
 import math
 from typing import Any
+
+from maxdiffusion.anima_prompt_control import _LORA_SCALE_CLAMP, strip_lora_tags
 
 
 class RegionalPromptError(ValueError):
@@ -35,17 +52,70 @@ def _join(prefix: str, text: str) -> str:
   return prefix or text
 
 
+def _lora_pair(name, scale, where: str):
+  name = str(name or "").strip()
+  if not name:
+    raise RegionalPromptError(f"{where}: LoRA name is empty")
+  value = _finite(scale, f"{where} LoRA scale")
+  if abs(value) > _LORA_SCALE_CLAMP:
+    value = math.copysign(_LORA_SCALE_CLAMP, value)
+  return name, float(value)
+
+
+def _parse_lora_field(raw, where: str) -> list:
+  """An explicit `lora`/`loras` field -> [(name, scale)]."""
+  if raw in (None, "", []):
+    return []
+  if isinstance(raw, str):
+    items = [x.strip() for x in raw.replace("\n", ",").split(",") if x.strip()]
+  elif isinstance(raw, dict):
+    items = [raw]
+  elif isinstance(raw, (list, tuple)):
+    items = list(raw)
+  else:
+    raise RegionalPromptError(f"{where} lora must be a string, object or list")
+  out = []
+  for item in items:
+    if isinstance(item, str):
+      name, _, scale = item.partition(":")
+      out.append(_lora_pair(name, scale.strip() or 1.0, where))
+    elif isinstance(item, dict):
+      name = item.get("name") or item.get("path") or item.get("lora")
+      out.append(_lora_pair(name, item.get("scale", 1.0), where))
+    elif isinstance(item, (list, tuple)) and len(item) == 2:
+      out.append(_lora_pair(item[0], item[1], where))
+    else:
+      raise RegionalPromptError(f"{where} lora entry {item!r} is not a name or an object")
+  return out
+
+
+def _merge_lora(*groups) -> list:
+  """Last entry per name wins; names compare case-insensitively like filenames do."""
+  merged = {}
+  for group in groups:
+    for item in group or []:
+      if isinstance(item, dict):          # already-canonical entries from `common`
+        name, scale = item.get("name"), item.get("scale", 1.0)
+      else:
+        name, scale = item
+      merged[str(name).lower()] = (str(name), float(scale))
+  return [{"name": name, "scale": scale} for name, scale in merged.values()]
+
+
 def normalize_common(common: Any) -> dict:
   """Validate the shared prompt block that is prepended to every region.
 
   The quality preamble and artist tags belong to every region, but repeating them by
   hand is how halves drift apart. This carries them once and prepends them, so the
-  CLI, the API and the UI all produce identical text.
+  CLI, the API and the UI all produce identical text. A LoRA tag in this block applies
+  to every region; a region's own tag or field overrides it by name.
   """
   if not common or not isinstance(common, dict):
-    return {"prompt": "", "negative_prompt": ""}
-  return {"prompt": str(common.get("prompt", "") or "").strip(),
-          "negative_prompt": str(common.get("negative_prompt", "") or "").strip()}
+    return {"prompt": "", "negative_prompt": "", "lora": []}
+  prompt, tags = strip_lora_tags(str(common.get("prompt", "") or ""))
+  negative, _ignored = strip_lora_tags(str(common.get("negative_prompt", "") or ""))
+  return {"prompt": prompt.strip(), "negative_prompt": negative.strip(),
+          "lora": _merge_lora([(n, s) for n, s, _c in tags])}
 
 
 def normalize_region(spec: Any, index: int = 0, common: dict = None) -> dict:
@@ -62,11 +132,22 @@ def normalize_region(spec: Any, index: int = 0, common: dict = None) -> dict:
     raise RegionalPromptError(f"region {index} must be an object")
   if spec.get("enabled") is False:
     return None
-  common = common or {"prompt": "", "negative_prompt": ""}
+  common = common or {"prompt": "", "negative_prompt": "", "lora": []}
   prompt = _join(common.get("prompt", ""), spec.get("prompt", ""))
+  negative = _join(common.get("negative_prompt", ""), spec.get("negative_prompt", ""))
+  # Tags are stripped before encoding, exactly like the top-level prompt: a literal
+  # "<lora:name:0.8>" would otherwise be tokenised into this region's conditioning and
+  # look like a LoRA had been requested when nothing was applied.
+  prompt, prompt_tags = strip_lora_tags(prompt)
+  negative, _neg_tags = strip_lora_tags(negative)
+  prompt, negative = prompt.strip(), negative.strip()
   if not prompt:
     raise RegionalPromptError(f"region {index} prompt is empty")
-  negative = _join(common.get("negative_prompt", ""), spec.get("negative_prompt", ""))
+  lora_specs = _merge_lora(
+      common.get("lora"),
+      [(n, s) for n, s, _c in prompt_tags],
+      _parse_lora_field(spec.get("lora") if spec.get("lora") is not None
+                        else spec.get("loras"), f"region {index}"))
   mask = spec.get("mask")
   box = spec.get("box")
   if mask:
@@ -107,6 +188,7 @@ def normalize_region(spec: Any, index: int = 0, common: dict = None) -> dict:
   return {
     "prompt": prompt,
     "negative_prompt": negative,
+    "lora": lora_specs,
     "box": canonical_box,
     "mask": str(mask) if mask else None,
     "start": start,

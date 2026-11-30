@@ -98,12 +98,15 @@ class _AdaLN(nn.Module):
   hidden: int
   adaln_dim: int
   @nn.compact
-  def __call__(self, x, embedded_timestep, temb):
+  def __call__(self, x, embedded_timestep, temb, lora=None):
     et = embedded_timestep.astype(jnp.float32)
     tb = temb.astype(jnp.float32)
     h = nn.silu(et)
-    h = nn.Dense(self.adaln_dim, use_bias=False, dtype=jnp.float32, param_dtype=jnp.float32, name="linear_1")(h)
-    h = nn.Dense(3 * self.hidden, use_bias=False, dtype=jnp.float32, param_dtype=jnp.float32, name="linear_2")(h)
+    # AdaLN modulations are 6 of the 16 modules an Anima LoRA trains. A runtime path that
+    # skipped them would apply 84 of 128 matrices and still render something plausible,
+    # so they are deltas here just like the attention projections.
+    h = _lora_linear(nn.Dense(self.adaln_dim, use_bias=False, dtype=jnp.float32, param_dtype=jnp.float32, name="linear_1"), h, _sub(lora, "linear_1"))
+    h = _lora_linear(nn.Dense(3 * self.hidden, use_bias=False, dtype=jnp.float32, param_dtype=jnp.float32, name="linear_2"), h, _sub(lora, "linear_2"))
     h = h + tb
     shift, scale, gate = jnp.split(h, 3, axis=-1)
     y = nn.LayerNorm(use_scale=False, use_bias=False, epsilon=1e-6)(x.astype(jnp.float32))
@@ -247,7 +250,7 @@ class _Block(nn.Module):
     lk = {} if lllite_w is None or cond_emb is None else {
         "lllite_w": lllite_w, "cond_emb": cond_emb,
         "lllite_strength": lllite_strength}
-    h, gate1 = _AdaLN(self.hidden, self.adaln_dim, name="norm1")(x.astype(jnp.float32), embedded_timestep, temb)
+    h, gate1 = _AdaLN(self.hidden, self.adaln_dim, name="norm1")(x.astype(jnp.float32), embedded_timestep, temb, _sub(lora, "norm1"))
     # fp32 residual accumulation: bf16 activations in, fp32 adds out.
     attn1 = _Attention(self.hidden, self.heads, name="attn1")
     if record:
@@ -257,10 +260,10 @@ class _Block(nn.Module):
       y = attn1(h, cos=cos, sin=sin, lora=_sub(lora, "attn1"), ref_kv=ref_kv, ref_bias=ref_bias,
                 **lk)
     x = x.astype(jnp.float32) + gate1 * y.astype(jnp.float32)
-    h, gate2 = _AdaLN(self.hidden, self.adaln_dim, name="norm2")(x, embedded_timestep, temb)
+    h, gate2 = _AdaLN(self.hidden, self.adaln_dim, name="norm2")(x, embedded_timestep, temb, _sub(lora, "norm2"))
     x = x + gate2 * _Attention(self.hidden, self.heads, self.context_dim, cross=True, name="attn2")(
         h, context=context, mask=mask, lora=_sub(lora, "attn2"), **lk).astype(jnp.float32)
-    h, gate3 = _AdaLN(self.hidden, self.adaln_dim, name="norm3")(x, embedded_timestep, temb)
+    h, gate3 = _AdaLN(self.hidden, self.adaln_dim, name="norm3")(x, embedded_timestep, temb, _sub(lora, "norm3"))
     if lk:
       # mlp_layer1 hooks the MLP input, the same way the reference's MLP patch does
       from maxdiffusion.models import anima_lllite_flax as _lllite
@@ -278,14 +281,19 @@ def _sub(lora, key):
   return None if lora is None else lora.get(key)
 
 
-def _lora_dense(dense, x, lora):
-  """Dense(ff_in/ff_out) plus a SnapRef LoRA delta: y = Dense(x) + (x @ A) @ B."""
+def _lora_linear(dense, x, pair):
+  """Dense plus a pre-sliced (A, B) delta pair — used by AdaLN and by ff_in/ff_out."""
   y = dense(x)
-  if lora is not None:
-    A, B = lora["self"]
+  if pair is not None:
+    A, B = pair
     xf = x.astype(jnp.float32)
     y = y + (xf @ A.astype(jnp.float32)) @ B.astype(jnp.float32)
   return y
+
+
+def _lora_dense(dense, x, lora):
+  """Dense(ff_in/ff_out) plus a SnapRef LoRA delta: y = Dense(x) + (x @ A) @ B."""
+  return _lora_linear(dense, x, None if lora is None else lora["self"])
 
 
 class _ScannedBlock(nn.Module):
