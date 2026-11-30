@@ -558,7 +558,21 @@ main Prompt box, which is authored as a complete prompt.
 - **Box prompt** / **Box negative (optional)** — appended after the common block. A box with no negative inherits the common one, or the main negative if the common block is empty.
 - **x**, **y**, **w**, **h** — fractions of the canvas (`0.5, 0, 0.5, 1` is the right half).
 - **Start** / **End** — share of the schedule where this box is active.
+- **Feather** — softens this box's edge, `0` to `0.5`. Keep it small (`0.05`–`0.1`). A wide
+  feather bleeds prompts across the seam between two neighbouring boxes; two character
+  boxes that share an edge with feather `0.15` will blend at the boundary and their faces
+  can fuse into one. Separate the boxes and drop the feather before blaming the prompt.
+- **Mask strength** — scales the box's mask. `1.0` is a full override, below `1.0` lets
+  the base prompt show through, above `1.0` hardens it.
 - **Ref 1**, **Ref 2**, **Ref 3** with **Ref weights** — optional per-box references, so box A can use character 1 and box B character 2. The budget scales with the count.
+- **Ref layout** — per-box `separate` or `stitch`, and only meaningful with two or more
+  references. `separate` encodes each card on its own, which is the stronger identity
+  signal: one card is about 4096 reference tokens. `stitch` joins the cards side by side
+  into a single image, which is a far smaller signal (~720 tokens for a pair) but tells
+  the box it is looking at two characters *together*. Use `separate` while each character
+  is being drawn, and `stitch` on a short late box that carries the interaction, so the
+  pair reads as a pair without the stitch pass overriding the identities the earlier
+  boxes resolved. This is per box, unlike the global SnapRef **Layout** radio.
 - **Ref mode** — per-box `char`, `style` or `cs`, independent of the global SnapRef mode.
 - **Box LoRA (optional)** — LoRAs applied **only inside this box**, e.g. `aesthetic:0.8, charb`.
   A `<lora:name:0.8>` tag in the box prompt works too. Applied at run time, not merged, so
@@ -585,8 +599,9 @@ covered, amber when there are gaps (base prompt leaks in) or overlaps (boxes dil
 other), plus the live model-call estimate.
 
 ### Staged schedules via JSON
-The advanced **Advanced: raw regional JSON (overrides the editor)** box accepts `stages`,
-explicit `mask` files, per-box `feather` and `strength`:
+`feather`, `strength` and per-box `Ref layout` are editor controls now. The advanced
+**Advanced: raw regional JSON (overrides the editor)** box is still needed for `stages`,
+`mask` files and anything the editor does not model:
 
 ```json
 {"common": {"prompt": "masterpiece, best quality, @sw33t"},

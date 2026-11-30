@@ -34,9 +34,10 @@ def png(path):
 
 
 def slot(enabled=True, prompt="1girl, red coat", negative="", loras="", x=0.0, y=0.0, w=0.5, h=1.0,
-         start=0.0, end=1.0, mode="char", ref1=None, ref2=None, ref3=None, weights=""):
-    return [enabled, prompt, negative, loras, x, y, w, h, start, end, mode,
-            ref1, ref2, ref3, weights]
+         start=0.0, end=1.0, feather=0.0, strength=1.0, mode="char", layout="separate",
+         ref1=None, ref2=None, ref3=None, weights=""):
+    return [enabled, prompt, negative, loras, x, y, w, h, start, end, feather, strength,
+            mode, layout, ref1, ref2, ref3, weights]
 
 
 def test_unchecked_boxes_are_dropped():
@@ -119,6 +120,68 @@ def test_wire_shape_matches_server():
     check("common prepended by server",
           normalized[0]["prompt"] == "masterpiece, best quality, 1girl",
           normalized[0]["prompt"])
+
+
+def test_mask_shaping_reaches_the_wire():
+    """Feather and strength default to 'absent', so untouched runtimes are unchanged."""
+    untouched = rui.assemble(slot())[0]
+    check("feather absent by default", "feather" not in untouched, str(untouched.keys()))
+    check("strength absent by default", "strength" not in untouched, str(untouched.keys()))
+
+    shaped = rui.assemble(slot(feather=0.06, strength=0.8))[0]
+    check("feather carried", shaped.get("feather") == 0.06, str(shaped.get("feather")))
+    check("strength carried", shaped.get("strength") == 0.8, str(shaped.get("strength")))
+
+    # An explicit 1.0 is the identity value and must not put a key on the wire.
+    check("strength 1.0 omitted", "strength" not in rui.assemble(slot(strength=1.0))[0])
+
+    # Gradio sends None/"" for an untouched slider; that must not raise.
+    nulled = rui.assemble(slot(feather=None, strength=""))[0]
+    check("none/empty tolerated", "feather" not in nulled and "strength" not in nulled,
+          str(nulled.keys()))
+
+
+def test_per_box_ref_layout():
+    """stitch is per box, and only meaningful once there are two refs to lay out."""
+    import json as _json
+    from maxdiffusion.models import anima_regional as ar
+    with tempfile.TemporaryDirectory() as td:
+        a, b = os.path.join(td, "a.png"), os.path.join(td, "b.png")
+        png(a), png(b)
+
+        single = rui.assemble(slot(ref1=a, layout="stitch"))[0]
+        check("one ref has no layout key", "multi_layout" not in single["snapref"],
+              str(single["snapref"].keys()))
+
+        pair = rui.assemble(slot(ref1=a, ref2=b, layout="stitch"))[0]
+        check("stitch carried per box", pair["snapref"].get("multi_layout") == "stitch",
+              str(pair["snapref"].get("multi_layout")))
+
+        default = rui.assemble(slot(ref1=a, ref2=b))[0]
+        check("separate is the default", default["snapref"].get("multi_layout") == "separate",
+              str(default["snapref"].get("multi_layout")))
+
+        # The shape the two-character runs actually used: each character box gets ONE
+        # card (so no layout key at all -- there is nothing to lay out), while the late
+        # interaction box gets both cards stitched. The global radio could not express
+        # this, because it applied one layout to every box.
+        mixed = rui.assemble(slot(ref1=a, layout="separate")
+                             + slot(ref1=a, ref2=b, x=0.5, layout="stitch"))
+        check("single-ref box carries no layout",
+              "multi_layout" not in mixed[0]["snapref"], str(mixed[0]["snapref"].keys()))
+        check("stitched pair box alongside it",
+              mixed[1]["snapref"]["multi_layout"] == "stitch",
+              str(mixed[1]["snapref"].get("multi_layout")))
+
+        # And the server takes the whole thing, feather and strength included.
+        normalized = ar.normalize_schedule(
+            rui.assemble(slot(prompt="1girl", feather=0.06, strength=0.9, ref1=a, ref2=b,
+                              layout="stitch")), maximum=16)
+        check("server accepts shaped region", len(normalized) == 1, str(normalized))
+        check("server keeps feather", abs(normalized[0].get("feather", 0) - 0.06) < 1e-6,
+              str(normalized[0].get("feather")))
+        check("server keeps strength", abs(normalized[0].get("strength", 1) - 0.9) < 1e-6,
+              str(normalized[0].get("strength")))
 
 
 def test_preview_flags_gaps_and_overlap():

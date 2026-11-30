@@ -9,7 +9,8 @@ from __future__ import annotations
 import base64
 
 FIELDS = ("enabled", "prompt", "negative", "loras", "x", "y", "w", "h",
-          "start", "end", "mode", "ref1", "ref2", "ref3", "weights")
+          "start", "end", "feather", "strength", "mode", "layout",
+          "ref1", "ref2", "ref3", "weights")
 
 DEFAULT_MP = 0.25
 
@@ -31,6 +32,15 @@ def build_slots(count: int = 4):
                                    label="Ref mode", scale=0)
                 start = gr.Slider(0.0, 1.0, value=0.0, step=0.05, label="Start")
                 end = gr.Slider(0.0, 1.0, value=1.0, step=0.05, label="End")
+            with gr.Row():
+                feather = gr.Slider(
+                    0.0, 0.5, value=0.0, step=0.01, label="Feather",
+                    info="Softens this box's edge. Keep it small (0.05-0.1): a wide "
+                         "feather bleeds prompts across the seam between two boxes.")
+                strength = gr.Slider(
+                    0.0, 2.0, value=1.0, step=0.05, label="Mask strength",
+                    info="Scales this box's mask. Below 1.0 lets the base prompt show "
+                         "through; above 1.0 hardens the override.")
             prompt = gr.Textbox(lines=2, label="Box prompt",
                                 placeholder="1girl, solo, red raincoat, night city background",
                                 info="The common block above is prepended to this.")
@@ -49,10 +59,17 @@ def build_slots(count: int = 4):
                 ref1 = gr.Image(type="filepath", label="Ref 1", height=90)
                 ref2 = gr.Image(type="filepath", label="Ref 2", height=90)
                 ref3 = gr.Image(type="filepath", label="Ref 3", height=90)
+            with gr.Row():
+                layout = gr.Dropdown(
+                    ["separate", "stitch"], value="separate", label="Ref layout", scale=0,
+                    info="separate encodes each reference on its own (more tokens per "
+                         "character); stitch joins them side by side into one image, so "
+                         "the box sees them as a pair. Per box, not global.")
             weights = gr.Textbox(value="", label="Ref weights",
                                  placeholder="1.0, 0.8 — blank means all 1.0")
         slots.append({name: comp for name, comp in zip(FIELDS, (
-            enabled, prompt, negative, loras, x, y, w, h, start, end, mode,
+            enabled, prompt, negative, loras, x, y, w, h, start, end,
+            feather, strength, mode, layout,
             ref1, ref2, ref3, weights))})
     return slots
 
@@ -63,6 +80,14 @@ def ordered_inputs(slots):
     for slot in slots:
         out.extend(slot[name] for name in FIELDS)
     return out
+
+
+def _number(value, default):
+    """Float from a slider, tolerating None and the empty string Gradio sends."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def _weights(text, count):
@@ -123,6 +148,15 @@ def assemble(values, include_refs: bool = True):
         negative = (d.get("negative") or "").strip()
         if negative:
             region["negative_prompt"] = negative
+        # Mask shaping. Both are optional on the wire and both default to the identity
+        # value, so only a user who moved the slider puts a key in the request — a
+        # request that never touched them stays byte-identical to before this existed.
+        feather = _number(d.get("feather"), 0.0)
+        if feather:
+            region["feather"] = feather
+        strength = _number(d.get("strength"), 1.0)
+        if strength != 1.0:
+            region["strength"] = strength
         # Server-side parsing turns this into the canonical {"name","scale"} list; the
         # editor only forwards the text so one grammar (tags, colons, clamping) is shared.
         loras = (d.get("loras") or "").strip()
@@ -137,6 +171,10 @@ def assemble(values, include_refs: bool = True):
                 "ref_mp_budget": round(DEFAULT_MP * len(images), 2),
                 "weights": _weights(d.get("weights"), len(images)),
             }
+            # Layout only means something once there are two references to lay out.
+            layout = (d.get("layout") or "separate").strip().lower()
+            if len(images) > 1 and layout in ("separate", "stitch"):
+                region["snapref"]["multi_layout"] = layout
             if include_refs:
                 region["ref_images_b64"] = [_b64(p) for p in images]
         regions.append(region)

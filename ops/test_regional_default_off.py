@@ -70,10 +70,24 @@ def main():
 
     # --- the default request must be plain
     n_boxes = len(includes)
+    # Derive the per-box defaults from FIELDS itself. This list used to be hand-written,
+    # and it had already drifted once (when the per-box LoRA textbox was added) -- the
+    # misalignment then surfaced as "ref1 is a float", which reads like a ref bug rather
+    # than a stale test. Building it from FIELDS makes the test fail loudly instead.
+    import anima_regional_ui as rui
+    box_defaults = {
+        "enabled": False, "prompt": "", "negative": "", "loras": "",
+        "x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0, "start": 0.0, "end": 1.0,
+        "feather": 0.0, "strength": 1.0, "mode": "char", "layout": "separate",
+        "ref1": None, "ref2": None, "ref3": None, "weights": "",
+    }
+    missing = [f for f in rui.FIELDS if f not in box_defaults]
+    if missing:
+        raise SystemExit(f"test has no default for editor field(s): {missing}")
     flat = []
     for _ in range(n_boxes):
-        # enabled, prompt, negative, x, y, w, h, start, end, mode, ref1, ref2, ref3, weights
-        flat += [False, "", "", 0.0, 0.0, 0.5, 1.0, 0.0, 1.0, "char", None, None, None, ""]
+        flat += [box_defaults[f] for f in rui.FIELDS]
+    assert len(flat) == n_boxes * len(rui.FIELDS), "flat must match the editor stride"
     # Everything between batch_count and the regional expansion, in signature order, so the
     # box values land on *regional_values rather than on the snapref parameters.
     MID = ("comfy", "", False, "", None, "cs", "separate", None, 0.0, 1.0, False, False,
