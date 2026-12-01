@@ -523,8 +523,15 @@ Inside **Advanced SnapRef settings**:
 - **Reference caption (optional)** — a short text description of what to transfer.
 - **Reference budget** — total reference resolution; 3.0 = a full megapixel each. Lower is faster and lighter.
 
-### Regional tab — different prompts in different places
-Assign a prompt to a box, optionally with its own reference. See *Regional prompting* below for the rules that matter.
+### Mode — Basic or Regional
+Use the **Mode** switch above the tabs. **Basic** shows the tab strip (Settings, SnapRef,
+Control, LoRA, Help). **Regional** replaces that strip with the box editor. Both modes use
+the same prompt, the same quick settings and the same Settings tab — there is one set of
+those widgets, not a copy per mode, so they cannot fall out of step.
+
+### Regional mode — different prompts in different places
+Assign a prompt to a box, optionally with its own reference and its own LoRA stack. See
+*Regional prompting* below for the rules that matter.
 """
 
 REGIONAL_HELP = """\
@@ -1867,7 +1874,15 @@ def build():
                 mp_target = gr.Radio(MP_CHOICES, value="1.0 MP", label="Image size",
                                      info="Custom size is in Settings.")
 
-        with gr.Tabs(elem_id="anima-tabs"):
+        # ---- mode ---------------------------------------------------------------
+        # Basic and Regional are views over ONE set of settings widgets, not two
+        # copies. Quick settings and the Settings tab are declared once, above and
+        # inside the strip, so they are shared by construction and cannot drift apart.
+        with gr.Row(elem_id="anima-mode"):
+            mode = gr.Radio(["Basic", "Regional"], value="Basic", label="Mode",
+                            info="Regional adds per-box prompts and per-box LoRAs. "
+                                 "Settings and quick settings are shared by both modes.")
+        with gr.Tabs(elem_id="anima-tabs") as main_tabs:
             with gr.Tab("Settings"):
                 gr.Markdown("### Size")
                 with gr.Row():
@@ -1969,50 +1984,6 @@ def build():
                     lllite_end = gr.Slider(0.0, 1.0, value=1.0, step=0.01,
                                            label="End")
 
-            with gr.Tab("Regional"):
-                gr.Markdown("Give each box its own prompt. Common text is added to every box.")
-                regional_common_pos = gr.Textbox(
-                    value="masterpiece, best quality, amazing quality, very aesthetic, "
-                          "absurdres, highres, extremely detailed, intricate details, "
-                          "year 2025, newest, safe",
-                    lines=2, label="Common prompt",
-                    info="Added to every box.")
-                regional_common_neg = gr.Textbox(
-                    value="worst quality, low quality, blurry, bad anatomy",
-                    lines=1, label="Common negative")
-                regional_end = gr.Slider(
-                    0.10, 1.00, value=0.35, step=0.05,
-                    label="Regional window",
-                    info="How long the boxes guide the image. 0.35 is a good default.")
-                _regional_slots = regional_ui.build_slots(4)
-                _regional_inputs = regional_ui.ordered_inputs(_regional_slots)
-
-                def _regional_preview(*values):
-                    """Region widgets, then common pos/neg, then the aspect + size controls.
-
-                    The canvas is drawn at the size that will actually be generated, so a
-                    16:9 request shows a wide preview instead of a square one.
-                    """
-                    vals = list(values)
-                    region_vals = vals[:-7]
-                    common_pos, common_neg, a_w, a_h, mp, w_px, h_px = vals[-7:]
-                    try:
-                        cw, ch = resolve_size(a_w, a_h, mp, w_px, h_px)
-                    except Exception:
-                        cw, ch = 1024, 1024
-                    return regional_ui.preview_html(region_vals, common_pos, common_neg, cw, ch)
-
-                _preview_src = [aspect_w, aspect_h, mp_target, width, height]
-                regional_preview = gr.HTML(regional_ui.preview_html(
-                    [comp.value for comp in _regional_inputs],
-                    regional_common_pos.value, regional_common_neg.value,
-                    *resolve_size(aspect_w.value, aspect_h.value, mp_target.value,
-                                  width.value, height.value)))
-                regional_preview_btn = gr.Button("Refresh", size="sm")
-                regional_json = gr.Textbox(
-                    value="", lines=4, label="Advanced: raw JSON (overrides the boxes)",
-                    placeholder='{"common":{"prompt":"..."},"stages":[...]}',
-                    info="Filled in, this replaces the editor boxes for that request.")
 
             with gr.Tab("LoRA"):
                 gr.Markdown("### Styles")
@@ -2058,6 +2029,55 @@ def build():
                 with gr.Accordion("Troubleshooting", open=False):
                     gr.Markdown(TROUBLE_HELP)
 
+        # Regional mode: the box editor, gated by the mode switch above the tab
+        # strip. It lives outside gr.Tabs on purpose -- a component belongs to exactly
+        # one container, so Basic and Regional share the one settings block instead of
+        # mirroring two copies that would drift.
+        with gr.Column(visible=False, elem_id="anima-regional-mode") as regional_mode_panel:
+            gr.Markdown("Give each box its own prompt. Common text is added to every box.")
+            regional_common_pos = gr.Textbox(
+                value="masterpiece, best quality, amazing quality, very aesthetic, "
+                      "absurdres, highres, extremely detailed, intricate details, "
+                      "year 2025, newest, safe",
+                lines=2, label="Common prompt",
+                info="Added to every box.")
+            regional_common_neg = gr.Textbox(
+                value="worst quality, low quality, blurry, bad anatomy",
+                lines=1, label="Common negative")
+            regional_end = gr.Slider(
+                0.10, 1.00, value=0.35, step=0.05,
+                label="Regional window",
+                info="How long the boxes guide the image. 0.35 is a good default.")
+            _regional_slots = regional_ui.build_slots(4)
+            _regional_inputs = regional_ui.ordered_inputs(_regional_slots)
+
+            def _regional_preview(*values):
+                """Region widgets, then common pos/neg, then the aspect + size controls.
+
+                The canvas is drawn at the size that will actually be generated, so a
+                16:9 request shows a wide preview instead of a square one.
+                """
+                vals = list(values)
+                region_vals = vals[:-7]
+                common_pos, common_neg, a_w, a_h, mp, w_px, h_px = vals[-7:]
+                try:
+                    cw, ch = resolve_size(a_w, a_h, mp, w_px, h_px)
+                except Exception:
+                    cw, ch = 1024, 1024
+                return regional_ui.preview_html(region_vals, common_pos, common_neg, cw, ch)
+
+            _preview_src = [aspect_w, aspect_h, mp_target, width, height]
+            regional_preview = gr.HTML(regional_ui.preview_html(
+                [comp.value for comp in _regional_inputs],
+                regional_common_pos.value, regional_common_neg.value,
+                *resolve_size(aspect_w.value, aspect_h.value, mp_target.value,
+                              width.value, height.value)))
+            regional_preview_btn = gr.Button("Refresh", size="sm")
+            regional_json = gr.Textbox(
+                value="", lines=4, label="Advanced: raw JSON (overrides the boxes)",
+                placeholder='{"common":{"prompt":"..."},"stages":[...]}',
+                info="Filled in, this replaces the editor boxes for that request.")
+
         # ---- resolution wiring -------------------------------------------------------
         size_inputs = [aspect_w, aspect_h, mp_target, width, height]
         size_outputs = [width, height, shape_preview]
@@ -2069,6 +2089,23 @@ def build():
                       show_progress="hidden")
         swap.click(lambda a, b: (b, a), inputs=[aspect_w, aspect_h],
                    outputs=[aspect_w, aspect_h], show_progress="hidden")
+
+        # ---- mode switching ---------------------------------------------------------
+        def _switch_mode(choice):
+            """Basic shows the tab strip, Regional shows the box editor.
+
+            They are mutually exclusive views over the same widgets, so switching mode
+            never copies a setting: the quick settings and the whole Settings tab are
+            declared once, above and inside the strip, and stay visible in both.
+            """
+            import gradio as gr
+            regional = str(choice or "Basic").strip().lower().startswith("reg")
+            return (gr.update(visible=not regional),
+                    gr.update(visible=regional))
+
+        mode.change(_switch_mode, inputs=[mode],
+                    outputs=[main_tabs, regional_mode_panel],
+                    show_progress="hidden")
 
         # ---- persisted settings (browser localStorage) --------------------------
         # Gr.BrowserState keeps a JSON blob in localStorage, so the prompt and the
