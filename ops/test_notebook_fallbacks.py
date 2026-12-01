@@ -127,6 +127,15 @@ def main():
     if bad:
         fails.append("hostname forms")
 
+    # --- Drive must stay optional. The repo copy once drifted from the working notebook and a
+    # patch applied to the repo silently hard-coded the mount; nothing noticed for two commits.
+    allc = "".join("".join(c["source"]) for c in nb["cells"])
+    toggle_ok = ("if USE_GOOGLE_DRIVE:" in allc
+                 and 'XLA_CACHE_DIR = "/content/xla_cache"' in allc)
+    print(f"{'PASS' if toggle_ok else 'FAIL'}  USE_GOOGLE_DRIVE still a toggle, XLA cache still local")
+    if not toggle_ok:
+        fails.append("drive toggle")
+
     # --- the boot cell must skip the pull entirely when the repo is empty
     boot = cell_with(nb, "xla cache: restoring")
     elifs = [n for n in ast.walk(ast.parse(boot)) if isinstance(n, ast.If)]
