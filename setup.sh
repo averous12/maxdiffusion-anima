@@ -72,16 +72,6 @@ fi
 echo "Python version check passed. Continuing with script."
 echo "--------------------------------------------------"
 
-(sudo bash || bash) <<'EOF'
-mkdir -p /etc/needrestart/conf.d
-echo '$nrconf{restart} = "a";' > /etc/needrestart/conf.d/99-noninteractive.conf
-apt install -y numactl lsb-release gnupg curl net-tools iproute2 procps lsof git ethtool && \
-export GCSFUSE_REPO=gcsfuse-`lsb_release -c -s`
-echo "deb https://packages.cloud.google.com/apt $GCSFUSE_REPO main" | tee /etc/apt/sources.list.d/gcsfuse.list
-curl https://packages.cloud.google.com/apt/doc/apt-key.gpg | apt-key add -
-apt -y install gcsfuse
-rm -rf /var/lib/apt/lists/*
-EOF
 
 python3 -m pip install -U setuptools wheel uv hatchling hatch-requirements-txt
 
