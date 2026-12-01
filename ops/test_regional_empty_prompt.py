@@ -25,11 +25,41 @@ class _Captured(Exception):
     pass
 
 
-def capture(ui, mid, boxes, common_pos=""):
+def mid_args(ui, images, common_pos=""):
+    """start_gen's arguments from `prompt_style` to `lllite_end`, by NAME.
+
+    This was a positional list, and every parameter added to start_gen shifted it: the
+    first symptom was `could not convert string to float: 'char'`, which reads like a
+    regional bug rather than a stale test. Building it from the signature means a new
+    parameter takes its default instead of silently moving everything after it.
+    """
+    import inspect
+
+    values = {
+        "prompt_style": "comfy", "tags": "", "snapref_on": True, "snapref_adapter": "",
+        "snapref_images": images, "snapref_mode": "cs", "snapref_layout": "separate",
+        "snapref_weights": None, "snapref_strength": 0.9, "snapref_fidelity": 1.0,
+        "snapref_in_uncond": False, "snapref_rg_on": False, "snapref_rg": 4.5,
+        "snapref_correction": "apg", "snapref_caption": "",
+        "decode_mode": "pixel", "pixel_head": "", "snapref_budget": None,
+        "regional_json": "", "regional_common_pos": common_pos,
+        "regional_common_neg": "", "regional_end": 0.35,
+        "lllite_on": False, "lllite_image": None, "lllite_model": "",
+        "lllite_strength": 1.0, "lllite_aspect": "letterbox",
+        "lllite_start": 0.0, "lllite_end": 1.0,
+    }
+    names = list(inspect.signature(ui.start_gen).parameters)
+    window = names[names.index("prompt_style"):names.index("lllite_end") + 1]
+    missing = [n for n in window if n not in values]
+    if missing:
+        raise SystemExit(f"test has no value for start_gen parameter(s): {missing}")
+    return [values[n] for n in window]
+
+
+def capture(ui, mid, boxes):
     """start_gen takes the regional editor values positionally, after the common prompt."""
     seen = {}
     mid = list(mid)
-    mid[18] = common_pos      # regional_common_pos sits at 18 in the positional contract
 
     def fake_atomic(path, payload):
         seen["req"] = payload
@@ -81,10 +111,7 @@ def main():
         return 2
 
     fails = []
-    # prompt_style, tags, snapref_on, adapter, images, mode, layout, weights, strength, ...
-    MID = ["comfy", "", True, "", [REF], "cs", "separate", None, 0.9, 1.0, False, False,
-           4.5, "", "pixel", "", None, "", "", "", 0.35,
-           False, None, "", 1.0, "letterbox", 0.0, 1.0]
+    MID = mid_args(ui, [REF])
     boxes = box(True, "") + box(False) + box(False) + box(False)
 
     # --- A: the reported case. Must be refused before a request is written.
@@ -113,7 +140,7 @@ def main():
         fails.append("regional+snapref")
 
     # --- C: an empty box is legitimate when the common prompt carries the text.
-    got = capture(ui, MID, boxes, common_pos="cinematic scene")
+    got = capture(ui, mid_args(ui, [REF], common_pos="cinematic scene"), boxes)
     req = got.get("req") or {}
     ok_common = "regional" in req and "snapref" in req
     print(f"{'PASS' if ok_common else 'FAIL'}  empty box allowed when a common prompt is set")

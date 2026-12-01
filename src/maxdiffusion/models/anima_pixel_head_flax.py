@@ -12,7 +12,6 @@ numerically.
 """
 
 import json
-import math
 import struct
 
 import jax

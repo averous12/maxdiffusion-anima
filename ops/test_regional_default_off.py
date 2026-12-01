@@ -91,7 +91,7 @@ def main():
     # Everything between batch_count and the regional expansion, in signature order, so the
     # box values land on *regional_values rather than on the snapref parameters.
     MID = ("comfy", "", False, "", None, "cs", "separate", None, 0.0, 1.0, False, False,
-           4.5, "", "pixel", "", None, "", "", "", 0.35,
+           4.5, "apg", "", "pixel", "", None, "", "", "", 0.35,
            False, None, "", 1.0, "letterbox", 0.0, 1.0)
     req = capture(ui, MID + tuple(flat))
     if req is None:
@@ -104,6 +104,40 @@ def main():
         if not ok:
             fails.append("default not plain")
         print(f"      keys: {sorted(req)}")
+
+    # --- the Correction dropdown must actually reach the payload --------------
+    # It was rendered in the SnapRef tab but the call site passed a literal "apg", so
+    # choosing rescale or none changed nothing. Spy on the builder rather than asserting
+    # on the request: a snapshot failure and a wiring failure are different bugs.
+    seen = {}
+    real_cfg = ui.build_snapref_config
+
+    def spy(*args, **kw):
+        seen["args"] = args
+        seen["kw"] = kw
+        return None            # no snapref in the request; we only want the arguments
+
+    ui.build_snapref_config = spy
+    try:
+        CORR_MID = ("comfy", "", True, "", None, "cs", "separate", None, 0.9, 1.0, False,
+                    False, 4.5, "none", "", "pixel", "", None, "", "", "", 0.35,
+                    False, None, "", 1.0, "letterbox", 0.0, 1.0)
+        capture(ui, CORR_MID)
+    finally:
+        ui.build_snapref_config = real_cfg
+
+    sent = None
+    if seen.get("kwargs_correction") is not None:
+        sent = seen["kwargs_correction"]
+    elif seen.get("args"):
+        # build_snapref_config(enabled, adapter, images, mode, layout, weights, strength,
+        #                      fidelity, megapixels, ref_in_uncond, ref_guidance_on,
+        #                      ref_guidance, correction, caption, ...)
+        sent = seen["args"][12] if len(seen["args"]) > 12 else None
+    corr_ok = sent == "none"
+    print(f"{'PASS' if corr_ok else 'FAIL'}  chosen Correction is forwarded (got {sent!r})")
+    if not corr_ok:
+        fails.append("correction wiring")
 
     print()
     print("RESULT: DEFAULT IS PLAIN" if not fails else f"RESULT: FAILED {fails}")

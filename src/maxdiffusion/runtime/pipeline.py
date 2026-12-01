@@ -11,7 +11,6 @@ import os
 import threading
 import time
 import hashlib
-import os
 import json
 import math
 import numpy as np
@@ -32,7 +31,7 @@ from maxdiffusion.models import anima_regional
 from maxdiffusion.models import anima_pixel_head_flax as anima_pixel_head
 from maxdiffusion.models import anima_lllite_flax as anima_lllite
 from maxdiffusion.models.anima_control_modes import (
-    SUPPORTED_CONTROL_COMBOS, ControlModeError, resolve_control_modes)
+    SUPPORTED_CONTROL_COMBOS, resolve_control_modes)
 from maxdiffusion.models.qwen3_flax import FlaxQwen3Config, FlaxQwen3Model
 from maxdiffusion.models.qwen3_utils import load_and_convert_qwen3_weights
 from maxdiffusion.models.qwen_image_vae_utils import load_qwen_image_vae
@@ -112,6 +111,16 @@ def write_prog(**kw):
         os.replace(tmp, PROG_PATH)
     except Exception:
         pass
+
+
+def write_req(payload):
+    """Write the request file and close it.
+
+    The inline `json.dump(x, open(REQ_PATH, "w"))` form leaked a descriptor per call --
+    eight call sites, and CPython's refcounting only hides it.
+    """
+    with open(REQ_PATH, "w") as fh:
+        json.dump(payload, fh)
 
 
 class _Plan:
@@ -1708,7 +1717,7 @@ def handle_request(d, gen_id):
             # Skip the VAE decode entirely: the run was cancelled, so producing
             # (and writing) an image would be misleading.
             clear_snapref_runtime()
-            json.dump(_json_public({**d, "go": False, "status": "interrupted"}), open(REQ_PATH, "w"))
+            write_req(_json_public({**d, "go": False, "status": "interrupted"}))
             last_mtime = os.path.getmtime(REQ_PATH)
             return False
         denoise_s = time.perf_counter() - d0 - prev_total
@@ -1746,8 +1755,8 @@ def handle_request(d, gen_id):
                    elapsed_s=round(total_s, 1), denoise_s=round(denoise_s, 1),
                    decode_s=round(decode_s, 1), height=H, width=W, hbm=hbm_stats(),
                    decode_kind=decode_kind, **common, **_pv_state())
-        json.dump(_json_public({**d, "go": False, "status": "done", "elapsed_s": round(total_s, 1)}),
-                  open(REQ_PATH, "w"))
+        write_req(_json_public({**d, "go": False, "status": "done",
+                                "elapsed_s": round(total_s, 1)}))
         clear_snapref_runtime()
     except Exception as _err:
         clear_snapref_runtime()
@@ -1757,7 +1766,7 @@ def handle_request(d, gen_id):
         write_prog(stage="error", gen_id=gen_id, error=f"{type(_err).__name__}: {str(_err)[:300]}",
                    **_pv_state())
         try:
-            json.dump(_json_public({**d, "go": False, "status": "error"}), open(REQ_PATH, "w"))
+            write_req(_json_public({**d, "go": False, "status": "error"}))
         except Exception:
             pass
     finally:
@@ -1796,11 +1805,11 @@ def serve():
         if gen_id and gen_id == last_gen_id:
             # Already ran this exact request (a duplicate write or a re-touched file).
             log(f"ignoring request gen_id {gen_id}: already handled")
-            json.dump(_json_public({**d, "go": False, "status": "duplicate"}), open(REQ_PATH, "w"))
+            write_req(_json_public({**d, "go": False, "status": "duplicate"}))
             last_mtime = os.path.getmtime(REQ_PATH)
             continue
         last_gen_id = gen_id
-        json.dump(_json_public({**d, "go": False, "status": "running"}), open(REQ_PATH, "w"))
+        write_req(_json_public({**d, "go": False, "status": "running"}))
 
         # --- hot LoRA swap: same process, no restart, no recompile -----------------
         # transformer_forward takes the params as a jitted argument, so replacing the
@@ -1820,13 +1829,13 @@ def serve():
                            loras=[{"path": p, "scale": s} for p, s in specs],
                            # A standalone swap is its own request: one unit, already done.
                            phase="lora merge", done_units=1, total_units=1)
-                json.dump({**d, "go": False, "status": "swapped",
-                           "swap_seconds": round(secs, 3)}, open(REQ_PATH, "w"))
+                write_req({**d, "go": False, "status": "swapped",
+                           "swap_seconds": round(secs, 3)})
             except Exception:
                 log("LoRA swap failed:\n" + traceback.format_exc())
                 write_prog(stage="error", step=0, gen_id=gen_id,
                            error="lora swap failed")
-                json.dump(_json_public({**d, "go": False, "status": "error"}), open(REQ_PATH, "w"))
+                write_req(_json_public({**d, "go": False, "status": "error"}))
             last_mtime = os.path.getmtime(REQ_PATH)
             continue
         # Reset before the FIRST record of this request, so a client polling "starting" can
@@ -1837,7 +1846,6 @@ def serve():
         prev_err = ""
         prev_giveup = False
         _pv_expected = 0
-        _vae_failed = set()
         # Clean up any interrupt left over from a previous, already-aborted run so it
         # cannot kill the next one.
         try:
@@ -1859,25 +1867,25 @@ def boot():
     """Load the models and compile the executables. Called once, before serve().
 
     Nothing above this line runs on import, so the module can be imported by tests
-    without pulling 6.6 GB of weights."""
-    global CROOT, DECODE_MODE, INTERRUPT_PATH, LOG, LORA_DIRS, PIXEL_DIRS, PIXEL_HEAD_DEFAULT, PROG_PATH, PROMPT_STYLE, REGIONAL_FAST, REQ_PATH, SNAPREF_DIRS, SNAP_PATH, STALL_IDLE_S, _ARMED, _HEARTBEAT, _LLLITE_CACHE, _LORA_SPECS, _PIXEL_HEADS, _PIXEL_TAP, _RUN_ACTIVE, _SNAPREF_ACTIVE_ADAPTER, _SNAPREF_ADAPTERS, _SNAPREF_ENC, _SNAPREF_ENC_CACHE, _SNAPREF_ENC_KEY, _SNAPREF_HOST_CACHE, _SNAPREF_HOST_CACHE_MAX, _SNAPREF_RECORDER, _SNAPREF_STATE, _T_PARAMS_PRISTINE, _pv_expected, _t5, _tf_compiled, _vae_compiled, _vae_failed, cond_params, conditioner, last_gen_id, last_mtime, prev_err, prev_fail, prev_fails_total, prev_giveup, prev_ok, qwen3_jit, qwen3_model, qwen3_params, t_params, tok, transformer, vae
-
-    """The Anima generation runtime: model boot, request handling and the IPC serve loop.
-
-    Lifted verbatim out of a code = r'''...''' string in scripts/anima_aesthetic_server.py.
-    The logic is untouched; what changes is that this is now a real file, so tracebacks carry
-    file:line, linters can read it, and edits are edits rather than string surgery.
-
-    Run as a module:  python -m maxdiffusion.runtime.pipeline
+    without pulling 6.6 GB of weights.
     """
-
+    # The module-level state this function fills in. One statement is unavoidable here
+    # (Python needs a global declaration per name), so keep it grouped and readable.
+    global CROOT, DECODE_MODE, INTERRUPT_PATH, LOG, LORA_DIRS, PIXEL_DIRS
+    global PIXEL_HEAD_DEFAULT, PROG_PATH, PROMPT_STYLE, REGIONAL_FAST, REQ_PATH
+    global SNAPREF_DIRS, SNAP_PATH, STALL_IDLE_S, _ARMED, _HEARTBEAT, _LLLITE_CACHE
+    global _LORA_SPECS, _PIXEL_HEADS, _PIXEL_TAP, _RUN_ACTIVE, _SNAPREF_ACTIVE_ADAPTER
+    global _SNAPREF_ADAPTERS, _SNAPREF_ENC, _SNAPREF_ENC_CACHE, _SNAPREF_ENC_KEY
+    global _SNAPREF_HOST_CACHE, _SNAPREF_HOST_CACHE_MAX, _SNAPREF_RECORDER
+    global _SNAPREF_STATE, _T_PARAMS_PRISTINE, _pv_expected, _t5, _tf_compiled
+    global _vae_compiled, _vae_failed, cond_params, conditioner, last_gen_id, last_mtime
+    global prev_err, prev_fail, prev_fails_total, prev_giveup, prev_ok, qwen3_jit
+    global qwen3_model, qwen3_params, t_params, tok, transformer, vae
 
     # Content root. Colab keeps the historical /content; ANIMA_CONTENT_ROOT lets the same
     # script run (and be tested) on a normal machine without touching any other default.
     CROOT = os.environ.get("ANIMA_CONTENT_ROOT", "/content")
     LOG = open(os.path.join(CROOT, "anima_server.log"), "a", buffering=1)
-
-
 
     log("=== SERVER boot: imports ===")
     # Diagnostic only: exit=False so the watchdog can never kill a long-lived server.
@@ -1943,7 +1951,6 @@ def boot():
         XLA_CACHE = ""
     log("matmul precision: BF16_BF16_F32 (bf16 operands, fp32 accumulate; activations stay fp32)")
 
-
     log(f"devices: {jax.devices()}")
     log(f"HBM at boot: {hbm_stats()}")
 
@@ -1971,15 +1978,11 @@ def boot():
         _CPU = jax.devices()[0]
         log(f"no CPU backend in this jax build; host conversion uses {_CPU.device_kind}")
 
-    CACHE_DIR = os.path.join(CROOT, "anima_cache")  # retained for the HF cache only; no param cache
     REQ_PATH = os.path.join(CROOT, "anima_request.json")
     PROG_PATH = os.path.join(CROOT, "anima_progress.json")
     SNAP_PATH = os.path.join(CROOT, "anima_snap.png")
     # The client creates this file to cancel the running generation.
     INTERRUPT_PATH = os.path.join(CROOT, "anima_interrupt")
-
-
-
 
     t_all = time.perf_counter()
     # Weight cache: the two snapshot_download calls below used to hardcode
@@ -2046,15 +2049,12 @@ def boot():
     qwen3_jit = jax.jit(lambda p, ids, mask: qwen3_model.apply({"params": p}, ids, mask)[0])
     log(f"Qwen3 TPU model ready in {time.perf_counter()-t0:.1f}s; {hbm_stats()}")
 
-
     PROMPT_STYLE = (os.environ.get("ANIMA_PROMPT_STYLE", "comfy").strip().lower()
                     or "comfy")
     # T5 is our text encoder, and prompt-control documents BREAK as a no-op for T5;
     # CAT is the operator that actually splits/concatenates conditioning.
 
     # --- prompt control end ---
-
-
 
     log(f"text/Qwen3 TPU ready in {time.perf_counter()-t0:.1f}s")
 
@@ -2095,9 +2095,6 @@ def boot():
     del tv
     gc.collect()
     log(f"transformer: eval_shape {t_shape:.2f}s + convert {t_conv:.1f}s")
-
-
-
 
     lora_specs = [(p, s) for p, s in _lora_specs() if os.path.exists(p)]
     missing = [(p, s) for p, s in _lora_specs() if not os.path.exists(p)]
@@ -2141,8 +2138,6 @@ def boot():
     LORA_DIRS = [d for d in (os.environ.get("ANIMA_LORA_DIR", "").strip(),
                              os.path.join(CROOT, "anima_lora"), os.path.join(CROOT, "loras")) if d]
 
-
-
     t0 = time.perf_counter()
     # Keep the as-booted tree alive on the host: it is what every later hot-swap
     # rebuilds from. jax.device_put does not consume the host arrays, so this holds
@@ -2174,21 +2169,11 @@ def boot():
     gc.collect()
     log(f"vae converted+merged in {time.perf_counter()-t0:.1f}s")
 
-
-
-
-
     # --- SnapRef (reference adapter) -------------------------------------------------------
     # Nothing here runs unless a request carries "snapref".
     # A second module instance whose scan emits every layer's self-attention (k, v): the
     # reference pass needs those, the target pass does not, so they cannot share one instance.
     _SNAPREF_RECORDER = FlaxAnimaCosmosTransformer(layers=28, scan_blocks=True, record_kv=True)
-
-
-
-
-
-
 
     # --- LLLite control (ControlNet-LLLite: 3D pose / outline / regional) -------------------
     # Same opt-in shape as SnapRef: nothing here runs unless a request carries "lllite".
@@ -2199,15 +2184,6 @@ def boot():
     # "regional+lllite" is excluded on purpose: regional prediction replaces the base prediction
     # per region, so a whole-image control would be silently dropped rather than applied.
     assert SUPPORTED_CONTROL_COMBOS, "control-mode table must not be empty"
-
-
-
-
-
-
-
-
-
 
     # --- pixel head decoder (optional) ------------------------------------------------------
     # A 25M-parameter ConvNeXt readout over the input of the DiT's final_layer.linear. It
@@ -2225,17 +2201,9 @@ def boot():
     _PIXEL_TAP = FlaxAnimaCosmosTransformer(layers=28, scan_blocks=True, return_final_feat=True)
     _PIXEL_HEADS = {}
 
-
-
-
-
-
-
-
     _SNAPREF_ENC = {}
     _SNAPREF_ENC_CACHE = {}
     _SNAPREF_ENC_KEY = None
-
 
     # --- SnapRef session: reference prep + reference-aware CFG -------------------------------
     SNAPREF_DIRS = [d for d in (os.environ.get("ANIMA_SNAPREF_DIR", "").strip(),
@@ -2247,31 +2215,6 @@ def boot():
     _SNAPREF_STATE = {"kv": None}   # cached reference K/V of the current run
     _SNAPREF_HOST_CACHE = {}         # key -> host-side prepared result; never TPU-resident
     _SNAPREF_HOST_CACHE_MAX = max(1, int(os.environ.get("ANIMA_SNAPREF_HOST_CACHE_MAX", "8")))
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     # (batch, H, W) shapes the transformer has compiled for, (H, W) shapes the VAE has, and the VAE
     # shapes whose PREVIEW decode failed during the CURRENT request. A new shape means a one-time XLA
@@ -2296,7 +2239,6 @@ def boot():
     prev_err = ""
     prev_giveup = False
     _pv_expected = 0
-
 
     log("=== SERVER: warming executables at production shape (1024px) ===")
     try:
@@ -2397,9 +2339,8 @@ def boot():
         log(f"xla cache: {_n} entries at {XLA_CACHE}")
     write_prog(stage="ready", step=0, steps=0, gen_id="warmup")
 
-
     if not os.path.exists(REQ_PATH):
-        json.dump({**default_req(), "go": False}, open(REQ_PATH, "w"))
+        write_req({**default_req(), "go": False})
 
     last_mtime = 0.0
     last_gen_id = ""          # id of the last request we actually ran
@@ -2417,9 +2358,6 @@ def boot():
     # actually watching for requests. Without this the watchdog kills the server mid-boot.
     _ARMED = {"on": False}
     STALL_IDLE_S = float(os.environ.get("ANIMA_STALL_IDLE_S", "180") or 180)
-
-
-
 
     try:
         _t = threading.Thread(target=_stall_watchdog, name="stall-watchdog", daemon=True)

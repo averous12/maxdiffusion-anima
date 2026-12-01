@@ -1147,7 +1147,6 @@ def insert_lora(prompt_text, name, scale):
 
 def remove_loras(prompt_text):
     """Strip every LoRA tag from the prompt."""
-    import gradio as gr
 
     new_text = _strip_lora_tags(prompt_text)
     return (new_text, _lora_menu_html(new_text),
@@ -1276,7 +1275,6 @@ def add_lora_from_link(url):
     """
     import subprocess
 
-    import gradio as gr
 
     u = (url or "").strip()
     if not u:
@@ -1369,7 +1367,6 @@ def poll_progress():
                 _lora_state_html(), dl_update)
 
     steps = int(prog.get("steps") or 30)
-    step = int(prog.get("step") or 0)
     busy = stage in ("starting", "text_encode", "denoise", "decode", "preview")
     # The progress record does not carry preview_every, so read the requested
     # value from the request file: otherwise the status line claims "previews
@@ -1398,6 +1395,7 @@ def start_gen(prompt, neg, aspect_w, aspect_h, mp_label, width, height, steps, s
               snapref_mode="cs", snapref_layout="separate", snapref_weights=None,
               snapref_strength=0.0, snapref_fidelity=1.0,
               snapref_in_uncond=False, snapref_rg_on=False, snapref_rg=4.5,
+              snapref_correction="apg",
               snapref_caption="", decode_mode="pixel", pixel_head="", snapref_budget=None,
               regional_json="", regional_common_pos="", regional_common_neg="",
               regional_end=0.35,
@@ -1435,7 +1433,8 @@ def start_gen(prompt, neg, aspect_w, aspect_h, mp_label, width, height, steps, s
     snap_cfg = build_snapref_config(
         snapref_on, snapref_adapter, snapref_images, snapref_mode, snapref_layout,
         snapref_weights, snapref_strength, snapref_fidelity, 1.0,
-        snapref_in_uncond, snapref_rg_on, snapref_rg, "apg", snapref_caption,
+        snapref_in_uncond, snapref_rg_on, snapref_rg, snapref_correction,
+        snapref_caption,
         mp_budget=snapref_budget)
     if isinstance(snap_cfg, str):
         return (snap_cfg, _upd(), progress_bar_html(0, "idle"), _upd(), _upd(), _upd())
@@ -1530,7 +1529,6 @@ def start_gen(prompt, neg, aspect_w, aspect_h, mp_label, width, height, steps, s
             stage = prog.get("stage")
             status = _status_line(prog, req["steps"], req["preview_every"])
         snap = _read_img(SNAP_PATH, newer_than=t_submit - 1) if mine else None
-        done_steps = int(prog.get("step") or 0) if mine else 0
         pct, phase_label = _progress_frac(prog, int(req["steps"]))
         if stage == "done":
             images = [im for im in (_read_img(p) for p in prog.get("images", [])) if im is not None]
@@ -2183,7 +2181,6 @@ def build():
                     lllite_end = gr.Slider(0.0, 1.0, value=1.0, step=0.01,
                                            label="End")
 
-
             with gr.Tab("LoRA"):
                 gr.Markdown("### Styles")
                 lora_query = gr.Textbox(label="Search", placeholder="Filter by filename…",
@@ -2329,7 +2326,8 @@ def build():
                           seed, guidance, preview_every, batch_count, prompt_style, tags,
                           snapref_on, snapref_adapter, snapref_upload, snapref_mode, snapref_layout,
                           snapref_weights, snapref_strength, snapref_fidelity, snapref_in_uncond,
-                          snapref_rg_on, snapref_rg, snapref_caption,
+                          snapref_rg_on, snapref_rg, snapref_correction,
+                          snapref_caption,
                           decode_mode, pixel_head_pick, snapref_budget, regional_json,
                           regional_common_pos, regional_common_neg, regional_end,
                           # Control tab -- order must match start_gen's signature exactly,

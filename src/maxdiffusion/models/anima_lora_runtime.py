@@ -153,8 +153,6 @@ def load_tree(path, num_layers=28, scale=1.0, dtype=None):
     report = {"format": fmt, "unsupported": unsupported, "layers": 0, "targets": 0,
               "rank_max": 0, "rank_min": None}
     for linen_path, per_layer in slots.items():
-      missing = sorted(set(per_layer) - {i for i, s in per_layer.items()
-                                         if s["down"] and s["up"]})
       incomplete = sorted(i for i, s in per_layer.items() if not (s["down"] and s["up"]))
       if incomplete:
         raise RuntimeLoraError(
@@ -225,7 +223,6 @@ def combine(a, b):
   (x@A1)@B1 + (x@A2)@B2 == (x@[A1 A2])@[B1; B2], so the sum of two low-rank deltas is
   another low-rank delta of rank r1+r2.  Cheap, exact, and keeps one parameter tree.
   """
-  import jax.numpy as jnp
   if a is None:
     return b
   if b is None:
