@@ -25,6 +25,13 @@ env.pop("TPU_LIBRARY_PATH", None)
 
 if not PY.exists():
     subprocess.run(["uv", "venv", "--python", "3.12", str(VENV), "--seed"], check=True)
+else:
+    # The venv guard means a half-built venv from an interrupted run is *reused*, not rebuilt,
+    # so a missing package survives into the server and shows up as a bare "No module named X"
+    # minutes later. The marker is written only after the import gate below passes.
+    if not (VENV / ".anima_setup_ok").exists():
+        print("note: .venv exists without a completion marker -- a previous setup probably did"
+              " not finish; every install below is replayed into it", flush=True)
 
 setup = (REPO / "setup.sh").read_text().replace("python3", str(PY))
 SETUP_SCRIPT.write_text(setup)
@@ -50,6 +57,10 @@ def install_runtime_lock():
 
 install_runtime_lock()
 subprocess.run(["uv", "pip", "install", "-q", "--python", str(PY),
+                # `packaging` is a direct import of maxdiffusion/__init__ but it only arrives
+                # transitively from setup.sh's requirements step, which is the step an interrupt
+                # lands in. Name it explicitly so the venv is complete even then.
+                "packaging",
                 "transformers", "tokenizers", "accelerate", "safetensors",
                 "huggingface_hub", "absl-py", "Pillow", "einops", "gradio"],
                env=env, check=True)
@@ -73,6 +84,26 @@ for name in ("jax", "jaxlib", "libtpu"):
         print(name, metadata.version(name), flush=True)
     except Exception as e:
         print(name, type(e).__name__, e, flush=True)
+
+# ---- import gate ------------------------------------------------------------------------
+# The server dies on `import maxdiffusion` if any of these is absent, and it dies with a bare
+# "No module named X" long after setup looked fine. A .venv that exists but is incomplete is
+# exactly what an interrupted setup leaves behind (the venv guard then reuses it). Check the
+# same import the server does, here, while the cost of a clear message is one second.
+_gate = []
+for _mod in ("packaging", "flax", "transformers", "tokenizers", "accelerate",
+             "safetensors", "huggingface_hub", "absl", "PIL", "einops", "gradio"):
+    try:
+        __import__(_mod)
+    except Exception as _e:
+        _gate.append("%s: %s: %s" % (_mod, type(_e).__name__, _e))
+try:
+    import maxdiffusion
+except Exception as _e:
+    _gate.append("maxdiffusion: %s: %s" % (type(_e).__name__, _e))
+print("IMPORT GATE:", "PASS" if not _gate else "FAIL", flush=True)
+for _m in _gate:
+    print("  missing:", _m, flush=True)
 
 print("jax file:", jax.__file__, flush=True)
 print("jaxlib file:", jaxlib.__file__, flush=True)
@@ -99,7 +130,19 @@ except Exception:
 else:
     print("PJRT probe: PASS", flush=True)
     print("TPU devices:", devices, flush=True)
+
+# Fail here, loudly, rather than letting the server discover it minutes later.
+if _gate:
+    print("SETUP INCOMPLETE: %d package(s) missing from the venv" % len(_gate), flush=True)
+    print("This is what an interrupted setup leaves behind: the venv exists, so the guard on the"
+          " next run reused it instead of rebuilding.", flush=True)
+    print("Repair: rm -rf %s  then re-run this cell."
+          % os.path.dirname(os.path.dirname(sys.executable)), flush=True)
+    raise SystemExit(1)
 '''
 subprocess.run([str(PY), "-u", "-c", verify], env=env, check=True)
+# Written only after the gate and the PJRT probe both pass, so its absence means "this venv is
+# not known-good" and the next run says so instead of silently reusing a half-built one.
+(VENV / ".anima_setup_ok").write_text("imports verified, PJRT probe passed\n")
 print("HF cache:", HF_CACHE, "(local only)")
 print("ANIMA_SETUP_DONE")
