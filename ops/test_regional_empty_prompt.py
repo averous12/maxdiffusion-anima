@@ -51,8 +51,24 @@ def capture(ui, mid, boxes, common_pos=""):
 
 
 def box(enabled, prompt=""):
-    # enabled, prompt, negative, x, y, w, h, start, end, mode, ref1..3, weights
-    return [enabled, prompt, "", 0.0, 0.0, 0.5, 1.0, 0.0, 1.0, "char", None, None, None, ""]
+    """One editor slot, built in the editor's OWN field order.
+
+    This used to be a hand-written list. It silently drifted twice -- once when the
+    per-box `loras` textbox was added, once when feather/strength/layout were -- and the
+    symptom was `could not convert string to float: 'char'`, which has nothing to do with
+    the empty-box rule this file exists to guard. Deriving the order from FIELDS means a
+    new widget fails here loudly instead of misaligning.
+    """
+    import anima_regional_ui as rui
+
+    values = {"enabled": enabled, "prompt": prompt, "negative": "", "loras": "",
+              "x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0, "start": 0.0, "end": 1.0,
+              "feather": 0.0, "strength": 1.0, "mode": "char", "layout": "separate",
+              "ref1": None, "ref2": None, "ref3": None, "weights": ""}
+    missing = [f for f in rui.FIELDS if f not in values]
+    if missing:
+        raise SystemExit(f"test has no default for editor field(s): {missing}")
+    return [values[f] for f in rui.FIELDS]
 
 
 def main():

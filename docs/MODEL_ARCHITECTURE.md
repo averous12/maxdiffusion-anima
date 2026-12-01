@@ -210,14 +210,18 @@ Not proven — do not claim these:
 
 ## 6. ops/ — probes, not library code
 
-34 scripts. They are diagnostics kept for reproducibility, not an API surface:
+58 files. They are checks and diagnostics, not an API surface:
 
-* `lllite_parity.py`, `lllite_scan_test.py`, `lllite_full_forward.py`, `lllite_block_hook.py` — the four checks in §5
-* `test_control_modes.py` — the six legal control combinations **and** the refusals, pure CPU, no model
-* `snapref_*` (20 files) — SnapRef probes and browser-driving scripts, including older
-  `snapref_scan_probe{,2,3,4}.py` iterations that are superseded
-* `test_*.py` (6) — API-contract, UI-contract and watchdog tests
+* `lllite_*` (4) — `lllite_parity.py`, `lllite_scan_test.py`, `lllite_full_forward.py`, `lllite_block_hook.py`: the four checks in §5
+* `test_*` (33) — the runnable suite: control modes, forward adapters/equivalence, the server and UI contracts, regional editor and per-region LoRA, the run plan, result panels, the watchdog. `ops/run_all_checks.py` runs them all
+* `snapref_*` (3) — the minimum needed to redo the SnapRef investigation: a scan driver, a weight fetcher and a reference builder. Probes, not assertions
+* `cpu_*`, `webui_*` (8) — Colab-CPU setup, boot, drive and UI screenshot helpers
+* `_baseline_check.py` + `baseline_forward.npz` — the forward is bit-identical to the pre-regional-LoRA baseline
 * `anima_tpu_bootstrap.py` — Colab VM bootstrap: clone, overlay, setup, import check (setup only; generation is the server's job)
+
+Pruned in the 2026-11-30 housekeeping: the `_phase1*` refactor one-shots (already applied), every
+superseded `snapref_*` iteration, and `scripts/anima_headless_gen.py`, which no notebook or VM path
+called any more. `ops/README.md` records what went and why.
 
 ## 7. Known issues
 

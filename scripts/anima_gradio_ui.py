@@ -501,8 +501,26 @@ TABS_HELP = """\
   feed a result back in without saving it by hand. Refuses with a message when the list is full.
 - Each mode has its **own result panel**, so a regional run never overwrites a basic result.
 
+### Labels you will see on the form
+The controls, by the exact names on screen:
+
+- **Prompt** / **What to avoid** — the positive and the negative box.
+- **Steps**, **Prompt strength** (the CFG value), **Seed**, **Batch size**, **Batch count**.
+- **Preview every N steps** — same control as *VAE preview every N steps* above; `0` is off.
+- **Your image** / **Batch images** — the result slot: one image, or the gallery that replaces it
+  when a batch produced several. **Your image (regional)** is the Regional mode slot.
+- **Ratio W**, **Ratio H**, **Aspect ratio**, **Custom size** — the size controls; the ratio pair is
+  what actually resolves to Width and Height.
+- **Regional window** — how long the boxes guide the run (`regional_end`).
+- **Advanced: raw JSON** — paste a request to override the editor boxes for that run.
+- **Control type**, **Control image**, **Use a control image**, **Fit**, **Correction**,
+  **Also guide the negative side** — the Control tab: which control, its image, how it is fitted
+  to the canvas, and whether it shapes the negative branch too.
+
 ### Settings tab
 - **Aspect W** and **Aspect H** — free-form ratio, plus **Swap W/H** for portrait/landscape.
+- **Ratio W** / **Ratio H** — the two halves of that ratio; the **Aspect ratio** preset list fills
+  them for you, and **Custom size** lets you type any pair.
 - **Width (px)** / **Height (px)** — editable only in Custom mode.
 - **Prompt style** — Comfy, A1111 or Safe (see *Prompt syntax*).
 - **Tags** — enables `[first:second:TAG]` selection inside a prompt.

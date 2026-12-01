@@ -20,8 +20,8 @@ The goal is that a change costs one edit in one place, and that a test can prove
 | 1 — extract request path | **done** | loop → `serve()` (85 L) → `handle_request()` (467 L, module level) → `boot()`; 132 globals became locals; imports are side-effect-free |
 | 2 — one forward | **done** | jitted functions 7 → 4; `ops/test_forward_adapters.py` 7/7, no `None` leaks |
 | 3 — kill globals | **superseded** | 132 of them became function locals in phase 1a; the rest are genuine module state |
-| 4 — break up `build()` | **partial** | 356 → 328 lines: four pure callbacks moved to module scope; the remaining mass is the 179-line Tabs widget-construction block, which needs a widget registry |
-| 5 — tame `ops/` | **half done** | `ops/README.md` indexes every file as check / tooling / probe; no deletions |
+| 4 — break up `build()` | **partial** | 356 → 328 lines then back up to 418 with the Mode switch, per-mode result panels and the mode routing; four pure callbacks moved to module scope. The remaining mass is the widget-construction block, which needs a widget registry |
+| 5 — tame `ops/` | **done** | `ops/README.md` indexes every file as check / tooling / probe. 2026-11-30 housekeeping pruned 23 files: the `_phase1*` one-shots (already applied), every superseded `snapref_*` iteration, and `scripts/anima_headless_gen.py` (no caller). `ops/run_all_checks.py` runs the 33 `test_*` files; the two checks that read workspace-root relative paths are handled by trying the parent directory. |
 | 6 — end-to-end test | **done (CPU)** | `test_runtime_import.py` pins import-is-side-effect-free and the runtime surface; `test_forward_equivalence.py` proves bitwise-equal inference. Request→image on TPU is the remaining unknown |
 
 ---

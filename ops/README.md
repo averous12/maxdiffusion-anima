@@ -29,6 +29,16 @@ reproducibility) from **scratch** (superseded, safe to delete).
 | `_baseline_check.py` | the shared forward is **bit-identical** to the pre-regional-LoRA baseline on both existing paths (plain + SnapRef adapter). Pure CPU |
 | `_wiring_probe.py`, `_resolve_probe.py` | the wiring `test_regional_lora.py` depends on: plain CFG grows no `lora=` kwarg, a region tree reaches the forward, names resolve to files, unknown names are reported. Pure CPU |
 | `test_lora_download_auth.py` | the civitai download 403, pinned: a 307 to a pre-signed R2 URL must NOT carry the `Authorization` header (R2 reads it as SigV4 and answers `Missing x-amz-content-sha256`), while a same-host redirect keeps it. Local servers only, no network, no token |
+| `test_result_panels.py` | Basic and Regional each keep their own result panel: a run routed to one leaves the other untouched, the mode travels as the last click input and is popped before `start_gen_runs` sees it, the seed readout formats single and batch, and result→SnapRef refuses at three | Pure CPU |
+| `test_progress_plan.py` | the run plan: units sum over merge + encode + reference + control + regional + denoise + decode, the bar never goes backwards or past 100%, fractions clamp, and the UI falls back to step counting for a record with no plan. Pure CPU |
+| `test_regional_default_off.py` | an untouched editor emits a **plain** request (no regional / lllite / snapref / lora keys), and every Include box defaults off. Pure CPU |
+| `test_regional_empty_prompt.py` | a ticked box with no prompt is refused **before** the request is written, naming the box; SnapRef + regional can coexist; the server still rejects the same case directly. Run from the workspace root |
+| `test_weight_sources.py` | the base-repo `allow_patterns` covers every subfolder the runtime reads and still excludes `transformer/` + `text_conditioner/`, in both directions. Pure CPU |
+| `test_settings_persist.py` | the localStorage round trip: saved form values restore into the same widgets, including the mode. Browser-backed |
+
+`ops/run_all_checks.py` runs every `test_*.py` and prints one line each — `<n>/<n> pass`. Two files
+resolve inputs from the workspace root (`test_notebook_fallbacks.py`, `test_regional_empty_prompt.py`),
+so the runner tries the repo first and then one level up.
 
 ## Tooling — used, load-bearing
 
@@ -38,12 +48,16 @@ reproducibility) from **scratch** (superseded, safe to delete).
 
 ## Probes — past diagnostics, kept for reproducibility
 
-`snapref_*` (20 files). The `*.js` ones drive a browser over CDP for UI captures; the
-`.py` ones inspect or exercise SnapRef internals. Superceded and safe to delete:
+Three SnapRef files remain, the minimum needed to redo that investigation: `snapref_scan_probe.py`
+(the scan-vs-loop driver), `snapref_fetch_weights.py` (fetches only the checkpoint subsets the
+runtime reads) and `snapref_make_reference.py` (builds the reference images the probes expect).
 
-- `snapref_scan_probe{2,3,4}.py` — iterations of `snapref_scan_probe.py`
-- `snapref_dd_{find,inspect,pick}.js` — three steps of one investigation
-- `snapref_ui_{drive,fill,final,full,inspect,proof,shot}.js` — successive UI-capture scripts now that `test_*_ui_contract.py` covers the contracts
+Everything else from that line was deleted: `snapref_scan_probe{2,3,4}.py`, the three
+`snapref_dd_*.js` steps, the seven `snapref_ui_*.js` UI-capture scripts (their contracts are now
+asserted by `test_*_ui_contract.py`), plus `snapref_cpu_probe.py`, `snapref_e2e_driver.py`,
+`snapref_mp_find.js` and `snapref_start_server.py`. Also gone: `_phase1{a_analysis,a_wrap,b_extract,b_hoist}_*.py`
+and `_phase1c_boot.py` — one-shot refactor edits that have been applied to `pipeline.py`;
+`_phase1c_boot.py` refused to run twice by its own guard.
 
 `browser_test.py` — standalone browser smoke test.
 

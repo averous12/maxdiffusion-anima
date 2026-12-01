@@ -22,19 +22,18 @@ exist today.
 | Feature | Runtime refs | CPU proof | TPU proof | Verdict |
 |---|---|---|---|---|
 | **LLLite** | 68 | 4 real checks: parity vs ComfyUI **2.742e-06** (828 tensors, 0 missing), scan≡loop **1.144e-05**, strength-0 bit-exact, adapter≡direct-apply bitwise | control changes the image (**643,837 px**, mean 39.7); step cost **2303–2341 ms** vs 1896 baseline | **best-covered, still incomplete** |
-| **SnapRef** | 145 | none — 20 `snapref_*` files in `ops/` are probes, not assertions | none | **unverified** |
-| **LoRA** | 118 | `ops/test_regional_lora.py`: runtime tree ≡ merged weights **2.38e-06** (fp32, all 16 modules) and **0.012 %** (bf16); combine/harmonize exact; plain + SnapRef forwards bit-identical to the pre-change baseline | none | **runtime + per-region path verified on CPU; the merge path still has no TPU run** |
-| **regional** | 55 | UI-contract tests (mask editor → request JSON, incl. the new Box LoRA field) plus the per-region LoRA equivalence and the 16 GB budget (7.07 GB at full load) | none — the scheduler itself has never produced a pixel | **unverified** |
-| **WebUI** | — | `build()` → 203 components, 23 wirings, 0.6 s; 3 contract tests (7/7, 4/4, 18/19) | **Colab CPU: HTTP 200, renders 6 tabs in Chromium, Generate writes a valid request** | **verified — UI layer only, no generation** |
+| **SnapRef** | 145 | none — 3 `snapref_*` files remain in `ops/` and they are probes, not assertions | reference recognised in a four-region 1024x1280 run (vision-checked: both characters rendered from their cards); cold prepare measured ~108 s | **works end to end; still no assertion** |
+| **LoRA** | 118 | `ops/test_regional_lora.py`: runtime tree ≡ merged weights **2.38e-06** (fp32, all 16 modules) and **0.012 %** (bf16); combine/harmonize exact; plain + SnapRef forwards bit-identical to the pre-change baseline. `test_lora_download_auth.py` 10/10 for the fetch path; `test_result_panels.py` for the per-mode routing | two real Anima LoRAs driven per region at 0.8 / 0.45 concurrently (3 trees, 120.5 MB each on device); Armored Dress (16 targets) follows its tags, Pirate Costume (10 targets, no AdaLN) does not | **verified on CPU and on TPU** |
+| **regional** | 55 | UI-contract tests (mask editor → request JSON, per-box feather/strength/layout/LoRA) plus per-region LoRA equivalence and the 16 GB budget | **four regions at 1024x1280, batch 4**: wall 192.0 s, denoise 163.5 s, peak HBM **13.38 / 16.91 GB**; entry/exit schedule verified in the log (3 regions at step 1, 4th from 0.35, releases at 10/12/14); character/per-mode runs since then at denoise 34–41 s warm | **verified end to end, pixels inspected** |
+| **run plan** | — | `ops/test_progress_plan.py` 23/23: units sum correctly, monotonic, clamped, and the UI falls back when a record has no plan | unit percentages read correctly through the live poll (11 % / 21 % / 42 % / 95 %) | **CPU-proven; on-device bar not yet watched through a full run** |
+| **WebUI** | — | `build()` assembles clean; contract tests incl. `test_result_panels.py` 33/33, `test_regional_editor.py` 45/45, `test_help_content.py` 19/19 | **local Chromium: 5 tabs + mode switch, Regional swaps the strip for the box editor, Steps survives the switch, zero page errors** | **verified — UI layer only, no generation** |
 
 Two facts worth stating plainly:
 
-* **LoRA has no test at all** — not a probe, not an assertion, nothing. It carries 112
-  references in the runtime including the hot-swap path in `handle_request`. It is the
-  largest untested surface in the project.
-* **SnapRef's 20 `ops/` files are investigative probes**, not checks. They printed
-  diagnostics during development; they assert nothing. Counting them as coverage would be
-  wrong.
+* **SnapRef still has no assertion.** The three remaining `ops/snapref_*` files are investigative
+  probes: they print diagnostics and assert nothing. Counting them as coverage would be wrong.
+* **LoRA is now the best-covered adapter path** (equivalence on CPU, two real files driven per
+  region on TPU), while SnapRef — with 145 runtime references — remains the weakest.
 
 ## 2. Combinations
 
@@ -113,13 +112,15 @@ Done on a plain CPU Colab VM with `ops/webui_cpu_*.py`:
 | Step | Result |
 |---|---|
 | `gradio` installed | 6.31.0 |
-| `build()` | **203 components, 23 event wirings, 0.6 s** |
+| `build()` | **267 components, 26 event wirings, 4.7 s** (5 tabs + the Mode switch) |
 | serve on `:7860` | **HTTP 200** |
-| render in headless Chromium | title `Anima Aesthetic TPU`; **4 textareas, 21 inputs, 22 buttons, 6 tabs**; no page errors; screenshot 120,319 B |
+| render in headless Chromium | title `Anima Aesthetic TPU`; **5 tabs, 15 image slots, 10 buttons**; no page errors |
+| Mode switch | Regional hides the tab strip and shows the box editor; Basic restores it; Steps keeps its value across the switch |
 | click Generate | `/content/anima_request.json` written |
-| request contract | `prompt` carried verbatim; `negative_prompt` real; `height/width` 1024; `steps` 30; `guidance` 4.0; `seed` -1; `prompt_style` comfy; `preview_every` 5; one default regional box |
+| request contract | `prompt` carried verbatim; `negative_prompt` real; `height/width` 1024; `steps` 30; `guidance` 4.0; `seed` -1; `prompt_style` comfy; `preview_every` 5; no regional box unless one is ticked |
 
-Tabs present: Settings, LoRAs, Decode, SnapRef, Regional, Help.
+Tabs present: Settings, SnapRef, Control, LoRA, Help — plus the **Mode** switch above them, whose
+Regional side replaces the strip with the box editor rather than adding a sixth tab.
 
 Not covered by this: an actual generation, since that needs the server and the weights. Also
 blocked: the `cloudflared` quick tunnel returns **HTTP 429** from that host, so the screenshot
