@@ -1432,14 +1432,25 @@ def handle_request(d, gen_id):
         # LLLite: opt-in pose / outline / regional control. Absent/off keeps the plain path.
         _lllite = d.get("lllite") or {}
         lllite_info = {}
-        if _lllite and _lllite.get("enabled", True) and _lllite.get("image") is not None:
+        # A remote client (atp on the laptop, driven by an agent) cannot hand us a path: the
+        # file is on ITS disk, not ours. Accept base64 bytes as well and decode to pixels
+        # here, so `lllite.image` and `lllite.image_b64` are interchangeable to the rest of
+        # this block. _as_control_image() already accepts a decoded image object.
+        _ctl_image = _lllite.get("image")
+        if _ctl_image is None and _lllite.get("image_b64"):
+            import base64 as _b64
+            import io as _io
+            from PIL import Image as _PILImage
+            _ctl_image = _PILImage.open(
+                _io.BytesIO(_b64.b64decode(_lllite["image_b64"]))).convert("RGB")
+        if _lllite and _lllite.get("enabled", True) and _ctl_image is not None:
             write_prog(stage="lllite", step=0, steps=STEPS, seed=int(SEED), seeds=seeds,
                        gen_id=gen_id, batch_total=BATCH, note="encoding control image",
                        **plan.at("control image"))
             _ll = get_lllite(_lllite.get("model"))
             lllite_info = {
                 "w": _ll["w"],
-                "cond_emb": lllite_cond_emb(_ll, _lllite["image"], H, W,
+                "cond_emb": lllite_cond_emb(_ll, _ctl_image, H, W,
                                             aspect=_lllite.get("aspect", "letterbox")),
                 "aspect": _lllite.get("aspect", "letterbox"),
                 "strength": float(_lllite.get("strength", 1.0)),
