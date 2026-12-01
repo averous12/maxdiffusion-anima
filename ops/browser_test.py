@@ -50,13 +50,14 @@ def main():
         page.wait_for_timeout(2500)
 
         # ---- tabs exist -------------------------------------------------------
-        for name in ("Settings", "LoRAs", "Decode", "SnapRef", "Regional", "Help"):
+        for name in ("Settings", "SnapRef", "Control", "LoRA", "Help"):
             ok = page.get_by_role("tab", name=name, exact=True).count() > 0
             check(f"tab {name} exists", ok)
 
-        # ---- regional tab -----------------------------------------------------
-        page.get_by_role("tab", name="Regional", exact=True).click()
-        page.wait_for_timeout(1200)
+        # ---- regional mode ----------------------------------------------------
+        # Regional is a mode switch, not a tab: it swaps the strip for the box editor.
+        page.get_by_role("radio", name="Regional").check()
+        page.wait_for_timeout(1500)
         page.screenshot(path=os.path.join(args.out, "01_regional_tab.png"), full_page=True)
 
         common = page.get_by_label("Common prompt — prepended to every checked box", exact=False)
@@ -121,7 +122,7 @@ def main():
                 box.fill(str(val))
                 box.blur()
             page.wait_for_timeout(2500)   # change handlers redraw the preview
-            page.get_by_role("tab", name="Regional", exact=True).click()
+            page.get_by_role("radio", name="Regional").check()
             page.wait_for_timeout(900)
 
         w0, h0 = canvas_size()

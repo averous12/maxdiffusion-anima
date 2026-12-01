@@ -488,7 +488,18 @@ TABS_HELP = """\
 - **VAE preview every N steps** — live preview, **off by default**. Every preview decodes the whole batch, and in pixel decode the first one also compiles the VAE (~50 s at 1024 px) inside the run.
 - **Generate / Interrupt** — Interrupt stops before the final decode, so no misleading half-image is written.
 - **Status** — the live stage line: denoise step, batch, seeds, preview counts.
+- **Progress bar** — the whole run, not just the denoise loop: LoRA merge, text encode,
+  reference encode, control image, regional prompt encoding, then one unit per denoise step,
+  then the decode. The total is fixed before the run starts, so the bar moves during the slow
+  prep phases that used to sit at 0%. An older server that publishes no plan falls back to
+  plain step counting.
 - **Result / Individual images** — the last image plus a gallery with each seed.
+- **Seed / Seeds** — under the result: the one seed behind a single image, or every seed in the
+  batch, in order. Image *k* uses `seed + k`. This is the quiet place to read it; the status line
+  also mentions seeds but scrolls and rewrites every tick.
+- **Use as reference** — appends the image on screen to the SnapRef list (up to three) so you can
+  feed a result back in without saving it by hand. Refuses with a message when the list is full.
+- Each mode has its **own result panel**, so a regional run never overwrites a basic result.
 
 ### Settings tab
 - **Aspect W** and **Aspect H** — free-form ratio, plus **Swap W/H** for portrait/landscape.
@@ -523,8 +534,15 @@ Inside **Advanced SnapRef settings**:
 - **Reference caption (optional)** — a short text description of what to transfer.
 - **Reference budget** — total reference resolution; 3.0 = a full megapixel each. Lower is faster and lighter.
 
-### Regional tab — different prompts in different places
-Assign a prompt to a box, optionally with its own reference. See *Regional prompting* below for the rules that matter.
+### Mode — Basic or Regional
+Use the **Mode** switch above the tabs. **Basic** shows the tab strip (Settings, SnapRef,
+Control, LoRA, Help). **Regional** replaces that strip with the box editor. Both modes use
+the same prompt, the same quick settings and the same Settings tab — there is one set of
+those widgets, not a copy per mode, so they cannot fall out of step.
+
+### Regional mode — different prompts in different places
+Assign a prompt to a box, optionally with its own reference and its own LoRA stack. See
+*Regional prompting* below for the rules that matter.
 """
 
 REGIONAL_HELP = """\
@@ -688,6 +706,35 @@ Turbo with 8–12 steps are the effective levers.
 SnapRef must be enabled and the adapter version must match the installed file. A reference
 on a *regional box* is independent of the global SnapRef toggle.
 """
+
+
+def _progress_frac(prog, fallback_steps=None):
+    """(percent, label) for the bar.
+
+    The backend publishes the whole run as units -- lora merge, text encode, reference
+    encode, control image, regional prompts, one per denoise step, then the decode -- so
+    the bar advances during the parts that used to sit at 0%. Records from an older
+    server have no `total_units`; those fall back to the plain denoise counters.
+    """
+    total = prog.get("total_units")
+    if total:
+        done = float(prog.get("done_units") or 0.0)
+        pct = int(round(100.0 * done / max(1e-9, float(total))))
+        phase = prog.get("phase") or ""
+        if phase == "denoise":
+            steps = prog.get("steps")
+            step = prog.get("step")
+            label = f"denoise {step}/{steps}" if steps else "denoising"
+        elif phase == "done":
+            label = "done"
+        elif phase:
+            label = phase
+        else:
+            label = "working"
+        return min(pct, 100), label
+    steps = prog.get("steps") or fallback_steps or 1
+    step = prog.get("step") or 0
+    return int(round(100.0 * step / max(1, steps))), f"step {step}/{steps}"
 
 
 def _status_line(prog, fallback_steps, preview_every=None):
@@ -1311,7 +1358,7 @@ def poll_progress():
     # off" on runs that are plainly producing previews.
     requested = _read_json(REQ_PATH) or {}
     status = _status_line(prog, steps, int(requested.get("preview_every") or 0))
-    pct = 100 if stage == "done" else int(round(100.0 * step / max(1, steps)))
+    pct, phase_label = _progress_frac(prog, steps)
 
     # Only touch the image while a run is in flight: once it ends, the final
     # grid from start_gen must stay on screen rather than being replaced by the
@@ -1322,7 +1369,7 @@ def poll_progress():
         if loaded is not None:
             snap = loaded
 
-    return (snap, status, progress_bar_html(pct, f"step {step}/{steps}"),
+    return (snap, status, progress_bar_html(pct, phase_label),
             gr.update(visible=not busy, interactive=not busy), gr.update(visible=busy),
             _lora_state_html(), dl_update)
 
@@ -1466,7 +1513,7 @@ def start_gen(prompt, neg, aspect_w, aspect_h, mp_label, width, height, steps, s
             status = _status_line(prog, req["steps"], req["preview_every"])
         snap = _read_img(SNAP_PATH, newer_than=t_submit - 1) if mine else None
         done_steps = int(prog.get("step") or 0) if mine else 0
-        pct = int(round(100.0 * done_steps / max(1, int(req["steps"]))))
+        pct, phase_label = _progress_frac(prog, int(req["steps"]))
         if stage == "done":
             images = [im for im in (_read_img(p) for p in prog.get("images", [])) if im is not None]
             seeds = prog.get("seeds") or []
@@ -1493,7 +1540,7 @@ def start_gen(prompt, neg, aspect_w, aspect_h, mp_label, width, height, steps, s
             return
         if stage == "interrupted":
             _RUN_ACTIVE["flag"] = False
-            yield snap, status, progress_bar_html(pct, f"step {done_steps}/{int(req['steps'])}"), *IDLE, []
+            yield snap, status, progress_bar_html(pct, phase_label), *IDLE, []
             return
         if stage == "error":
             _RUN_ACTIVE["flag"] = False
@@ -1502,7 +1549,7 @@ def start_gen(prompt, neg, aspect_w, aspect_h, mp_label, width, height, steps, s
         marker = (prog.get("t"), prog.get("step"), stage, prog.get("preview_step"))
         if marker != seen:
             seen = marker
-            yield snap, status, progress_bar_html(pct, f"step {done_steps}/{int(req['steps'])}"), *BUSY, []
+            yield snap, status, progress_bar_html(pct, phase_label), *BUSY, []
         time.sleep(0.5)
     # Render the last progress record instead of dumping a raw dict: a timeout line full of
     # Python dict syntax was unreadable, and hid the one field that explains a stall (stage).
@@ -1609,6 +1656,132 @@ def start_gen_runs(*args):
             agg[1] = f"{last[1]} · run {done}/{runs}"
             agg[5] = gr.update(visible=True, value=acc)
             yield tuple(agg)
+
+# --- mode routing ------------------------------------------------------------------
+# Basic and Regional each keep their own result panel, so a regional run cannot
+# overwrite the basic result (and the two can be compared without regenerating
+# either). start_gen and poll_progress still speak in one `result` + one `gallery`;
+# these thin wrappers fan that out to the active panel and leave the other untouched.
+MAX_SNAPREFS = 3
+
+
+def _is_regional(mode):
+    return str(mode or "Basic").strip().lower().startswith("reg")
+
+
+def _seed_readout():
+    """The seed(s) behind the result on screen.
+
+    The status line also mentions a seed, but it is one long paragraph that scrolls and
+    gets rewritten every tick -- this is the dedicated, quiet place to read it.
+    """
+    prog = _read_prog()
+    seeds = prog.get("seeds") or []
+    if seeds:
+        if len(seeds) == 1:
+            return f"**Seed** `{seeds[0]}`"
+        return ("**Seeds** " + ", ".join(f"`{s}`" for s in seeds)
+                + "  ·  image *k* uses seed + k")
+    seed = prog.get("seed")
+    if seed is None or int(seed) < 0:
+        seed = (_read_json(REQ_PATH) or {}).get("seed")
+    if seed is None or int(seed) < 0:
+        return ""
+    return f"**Seed** `{seed}`"
+
+
+def _route_result(outs, mode):
+    """Expand start_gen's row into both result panels, in output order."""
+    import gradio as gr
+    result, status, progress, btn, stop, gallery = outs
+    seeds = _seed_readout()
+    if _is_regional(mode):
+        return (gr.update(), status, progress, btn, stop, gr.update(),
+                result, gallery, seeds)
+    return (result, status, progress, btn, stop, gallery,
+            gr.update(), gr.update(), seeds)
+
+
+def start_gen_mode(*args):
+    """start_gen_runs, with the mode switch choosing which panel fills in."""
+    args = list(args)
+    mode = args.pop() if args else "Basic"
+    for outs in start_gen_runs(*args):
+        yield _route_result(outs, mode)
+
+
+def poll_progress_mode(mode):
+    """poll_progress, same routing. The gallery is only ever written on completion."""
+    import gradio as gr
+    result, status, progress, btn, stop, lora, dl = poll_progress()
+    seeds = _seed_readout()
+    if _is_regional(mode):
+        return (gr.update(), status, progress, btn, stop, lora, dl, result, seeds)
+    return (result, status, progress, btn, stop, lora, dl, gr.update(), seeds)
+
+
+# --- result -> SnapRef -------------------------------------------------------------
+REF_DIR = os.path.join(CONTENT, "anima_ui_refs")
+
+
+def _as_file_list(value):
+    """gr.File values come back as paths, NamedStrings or dict updates."""
+    if not value:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return _as_file_list(value.get("value"))
+    out = []
+    for item in value:
+        path = item.get("path") if isinstance(item, dict) else item
+        if isinstance(path, str):
+            out.append(path)
+    return out
+
+
+def _persist_reference(image):
+    """Write the shown result to disk so the reference list can keep pointing at it."""
+    import numpy as np
+
+    if isinstance(image, dict):
+        image = image.get("value")
+    if image is None:
+        raise ValueError("no image")
+    if isinstance(image, np.ndarray):
+        frame = Image.fromarray(image.astype("uint8"))
+    elif isinstance(image, Image.Image):
+        frame = image
+    else:
+        raise TypeError(f"unsupported image type {type(image).__name__}")
+    os.makedirs(REF_DIR, exist_ok=True)
+    path = os.path.join(REF_DIR, f"ref_{time.strftime('%Y%m%d_%H%M%S')}_"
+                                 f"{uuid.uuid4().hex[:6]}.png")
+    frame.save(path)
+    return path
+
+
+def send_result_to_snapref(existing, image):
+    """Append the result on screen to the reference list, refusing when it is full."""
+    import gradio as gr
+
+    files = _as_file_list(existing)
+    if image is None:
+        gr.Warning("Nothing to send yet - generate an image first.")
+        return gr.update(), gr.update()
+    if len(files) >= MAX_SNAPREFS:
+        gr.Warning(f"Reference list is full ({MAX_SNAPREFS} images). "
+                   "Remove one before adding another.")
+        return gr.update(), gr.update()
+    try:
+        path = _persist_reference(image)
+    except Exception as exc:
+        gr.Warning(f"Could not save the reference: {type(exc).__name__}: {exc}")
+        return gr.update(), gr.update()
+    kept = files + [path]
+    gr.Info(f"Added to references ({len(kept)}/{MAX_SNAPREFS}).")
+    return gr.update(value=kept), gr.update(value=kept)
+
 
 # ---------------------------------------------------------------------------
 # UI
@@ -1829,11 +2002,26 @@ def build():
                     stop = gr.Button("Interrupt", variant="stop", size="lg", scale=4,
                                      visible=False)
             with gr.Column(scale=1, elem_id="anima-result-column"):
-                result = gr.Image(label="Your image", height=440, elem_id="anima-result")
-                # A batch temporarily replaces the single-image result in this slot.
-                gallery = gr.Gallery(label="Batch images", columns=3,
-                                     height=440, object_fit="contain", visible=False,
-                                     elem_id="anima-gallery")
+                # One result slot per mode. A regional run used to overwrite the basic
+                # result in the same Image; with two slots both survive, so you can put
+                # the same prompt through each mode and compare without regenerating.
+                with gr.Column(visible=True, elem_id="anima-result-basic") as basic_result_panel:
+                    result = gr.Image(label="Your image", height=440, elem_id="anima-result")
+                    # A batch temporarily replaces the single-image result in this slot.
+                    gallery = gr.Gallery(label="Batch images", columns=3,
+                                         height=440, object_fit="contain", visible=False,
+                                         elem_id="anima-gallery")
+                    to_ref_basic = gr.Button("Use as reference", size="sm", scale=0)
+                with gr.Column(visible=False, elem_id="anima-result-regional") as regional_result_panel:
+                    result_reg = gr.Image(label="Your image (regional)", height=440,
+                                          elem_id="anima-result-regional-img")
+                    gallery_reg = gr.Gallery(label="Batch images", columns=3,
+                                             height=440, object_fit="contain", visible=False,
+                                             elem_id="anima-gallery-regional")
+                    to_ref_reg = gr.Button("Use as reference", size="sm", scale=0)
+                # The seeds behind whatever is on screen: one value, or one per image
+                # when a batch produced several.
+                seeds_out = gr.Markdown("", elem_id="anima-seeds")
                 progress = gr.HTML(progress_bar_html(0, "idle"),
                                    elem_id="anima-progress")
                 status = gr.Textbox(label="Status", interactive=False, show_label=False,
@@ -1867,7 +2055,15 @@ def build():
                 mp_target = gr.Radio(MP_CHOICES, value="1.0 MP", label="Image size",
                                      info="Custom size is in Settings.")
 
-        with gr.Tabs(elem_id="anima-tabs"):
+        # ---- mode ---------------------------------------------------------------
+        # Basic and Regional are views over ONE set of settings widgets, not two
+        # copies. Quick settings and the Settings tab are declared once, above and
+        # inside the strip, so they are shared by construction and cannot drift apart.
+        with gr.Row(elem_id="anima-mode"):
+            mode = gr.Radio(["Basic", "Regional"], value="Basic", label="Mode",
+                            info="Regional adds per-box prompts and per-box LoRAs. "
+                                 "Settings and quick settings are shared by both modes.")
+        with gr.Tabs(elem_id="anima-tabs") as main_tabs:
             with gr.Tab("Settings"):
                 gr.Markdown("### Size")
                 with gr.Row():
@@ -1969,50 +2165,6 @@ def build():
                     lllite_end = gr.Slider(0.0, 1.0, value=1.0, step=0.01,
                                            label="End")
 
-            with gr.Tab("Regional"):
-                gr.Markdown("Give each box its own prompt. Common text is added to every box.")
-                regional_common_pos = gr.Textbox(
-                    value="masterpiece, best quality, amazing quality, very aesthetic, "
-                          "absurdres, highres, extremely detailed, intricate details, "
-                          "year 2025, newest, safe",
-                    lines=2, label="Common prompt",
-                    info="Added to every box.")
-                regional_common_neg = gr.Textbox(
-                    value="worst quality, low quality, blurry, bad anatomy",
-                    lines=1, label="Common negative")
-                regional_end = gr.Slider(
-                    0.10, 1.00, value=0.35, step=0.05,
-                    label="Regional window",
-                    info="How long the boxes guide the image. 0.35 is a good default.")
-                _regional_slots = regional_ui.build_slots(4)
-                _regional_inputs = regional_ui.ordered_inputs(_regional_slots)
-
-                def _regional_preview(*values):
-                    """Region widgets, then common pos/neg, then the aspect + size controls.
-
-                    The canvas is drawn at the size that will actually be generated, so a
-                    16:9 request shows a wide preview instead of a square one.
-                    """
-                    vals = list(values)
-                    region_vals = vals[:-7]
-                    common_pos, common_neg, a_w, a_h, mp, w_px, h_px = vals[-7:]
-                    try:
-                        cw, ch = resolve_size(a_w, a_h, mp, w_px, h_px)
-                    except Exception:
-                        cw, ch = 1024, 1024
-                    return regional_ui.preview_html(region_vals, common_pos, common_neg, cw, ch)
-
-                _preview_src = [aspect_w, aspect_h, mp_target, width, height]
-                regional_preview = gr.HTML(regional_ui.preview_html(
-                    [comp.value for comp in _regional_inputs],
-                    regional_common_pos.value, regional_common_neg.value,
-                    *resolve_size(aspect_w.value, aspect_h.value, mp_target.value,
-                                  width.value, height.value)))
-                regional_preview_btn = gr.Button("Refresh", size="sm")
-                regional_json = gr.Textbox(
-                    value="", lines=4, label="Advanced: raw JSON (overrides the boxes)",
-                    placeholder='{"common":{"prompt":"..."},"stages":[...]}',
-                    info="Filled in, this replaces the editor boxes for that request.")
 
             with gr.Tab("LoRA"):
                 gr.Markdown("### Styles")
@@ -2058,6 +2210,55 @@ def build():
                 with gr.Accordion("Troubleshooting", open=False):
                     gr.Markdown(TROUBLE_HELP)
 
+        # Regional mode: the box editor, gated by the mode switch above the tab
+        # strip. It lives outside gr.Tabs on purpose -- a component belongs to exactly
+        # one container, so Basic and Regional share the one settings block instead of
+        # mirroring two copies that would drift.
+        with gr.Column(visible=False, elem_id="anima-regional-mode") as regional_mode_panel:
+            gr.Markdown("Give each box its own prompt. Common text is added to every box.")
+            regional_common_pos = gr.Textbox(
+                value="masterpiece, best quality, amazing quality, very aesthetic, "
+                      "absurdres, highres, extremely detailed, intricate details, "
+                      "year 2025, newest, safe",
+                lines=2, label="Common prompt",
+                info="Added to every box.")
+            regional_common_neg = gr.Textbox(
+                value="worst quality, low quality, blurry, bad anatomy",
+                lines=1, label="Common negative")
+            regional_end = gr.Slider(
+                0.10, 1.00, value=0.35, step=0.05,
+                label="Regional window",
+                info="How long the boxes guide the image. 0.35 is a good default.")
+            _regional_slots = regional_ui.build_slots(4)
+            _regional_inputs = regional_ui.ordered_inputs(_regional_slots)
+
+            def _regional_preview(*values):
+                """Region widgets, then common pos/neg, then the aspect + size controls.
+
+                The canvas is drawn at the size that will actually be generated, so a
+                16:9 request shows a wide preview instead of a square one.
+                """
+                vals = list(values)
+                region_vals = vals[:-7]
+                common_pos, common_neg, a_w, a_h, mp, w_px, h_px = vals[-7:]
+                try:
+                    cw, ch = resolve_size(a_w, a_h, mp, w_px, h_px)
+                except Exception:
+                    cw, ch = 1024, 1024
+                return regional_ui.preview_html(region_vals, common_pos, common_neg, cw, ch)
+
+            _preview_src = [aspect_w, aspect_h, mp_target, width, height]
+            regional_preview = gr.HTML(regional_ui.preview_html(
+                [comp.value for comp in _regional_inputs],
+                regional_common_pos.value, regional_common_neg.value,
+                *resolve_size(aspect_w.value, aspect_h.value, mp_target.value,
+                              width.value, height.value)))
+            regional_preview_btn = gr.Button("Refresh", size="sm")
+            regional_json = gr.Textbox(
+                value="", lines=4, label="Advanced: raw JSON (overrides the boxes)",
+                placeholder='{"common":{"prompt":"..."},"stages":[...]}',
+                info="Filled in, this replaces the editor boxes for that request.")
+
         # ---- resolution wiring -------------------------------------------------------
         size_inputs = [aspect_w, aspect_h, mp_target, width, height]
         size_outputs = [width, height, shape_preview]
@@ -2069,6 +2270,27 @@ def build():
                       show_progress="hidden")
         swap.click(lambda a, b: (b, a), inputs=[aspect_w, aspect_h],
                    outputs=[aspect_w, aspect_h], show_progress="hidden")
+
+        # ---- mode switching ---------------------------------------------------------
+        def _switch_mode(choice):
+            """Basic shows the tab strip, Regional shows the box editor.
+
+            They are mutually exclusive views over the same widgets, so switching mode
+            never copies a setting: the quick settings and the whole Settings tab are
+            declared once, above and inside the strip, and stay visible in both. Each
+            mode keeps its own result panel, so neither overwrites the other's image.
+            """
+            import gradio as gr
+            regional = _is_regional(choice)
+            return (gr.update(visible=not regional),
+                    gr.update(visible=regional),
+                    gr.update(visible=not regional),
+                    gr.update(visible=regional))
+
+        mode.change(_switch_mode, inputs=[mode],
+                    outputs=[main_tabs, regional_mode_panel,
+                             basic_result_panel, regional_result_panel],
+                    show_progress="hidden")
 
         # ---- persisted settings (browser localStorage) --------------------------
         # Gr.BrowserState keeps a JSON blob in localStorage, so the prompt and the
@@ -2084,7 +2306,7 @@ def build():
         demo.load(restore_settings, inputs=[settings], outputs=setting_inputs,
                   show_progress="hidden")
 
-        btn.click(start_gen_runs,
+        btn.click(start_gen_mode,
                   inputs=[prompt, neg, aspect_w, aspect_h, mp_target, width, height, steps,
                           seed, guidance, preview_every, batch_count, prompt_style, tags,
                           snapref_on, snapref_adapter, snapref_upload, snapref_mode, snapref_layout,
@@ -2097,9 +2319,19 @@ def build():
                           lllite_on, lllite_upload, lllite_model_pick, lllite_strength,
                           lllite_aspect, lllite_start, lllite_end,
                           runs,          # consumed by start_gen_runs, not start_gen
-                          *_regional_inputs],
-                  outputs=[result, status, progress, btn, stop, gallery],
+                          *_regional_inputs,
+                          # Appended last so start_gen_mode can pop it: *regional_values
+                          # would otherwise swallow it as a box value.
+                          mode],
+                  outputs=[result, status, progress, btn, stop, gallery,
+                           result_reg, gallery_reg, seeds_out],
                   concurrency_limit=1)  # one TPU: never interleave two requests
+        # Sending a result back as a reference, from whichever panel is on screen.
+        for _src_img, _btn in ((result, to_ref_basic), (result_reg, to_ref_reg)):
+            _btn.click(send_result_to_snapref,
+                       inputs=[snapref_upload, _src_img],
+                       outputs=[snapref_upload, snapref_preview],
+                       show_progress="hidden")
         regional_preview_btn.click(
             _regional_preview,
             inputs=_regional_inputs + [regional_common_pos, regional_common_neg] + _preview_src,
@@ -2114,8 +2346,9 @@ def build():
         # run is already over (measured: 0 events during a 21.5 s run, 32 at the
         # end). A timer tick is a plain request/response, which nothing buffers.
         timer = gr.Timer(1.0, active=True)
-        timer.tick(poll_progress, inputs=[],
-                   outputs=[result, status, progress, btn, stop, lora_state, lora_pick],
+        timer.tick(poll_progress_mode, inputs=[mode],
+                   outputs=[result, status, progress, btn, stop, lora_state, lora_pick,
+                            result_reg, seeds_out],
                    queue=False, show_progress="hidden")
         # A plain queued call, so it can run while start_gen is still streaming.
         stop.click(interrupt_gen, inputs=[], outputs=[status], queue=False)

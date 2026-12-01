@@ -28,6 +28,7 @@ reproducibility) from **scratch** (superseded, safe to delete).
 | `test_regional_lora.py` | per-region LoRA: runtime tree ≡ merged weights (**2.4e-06** fp32, **0.012 %** bf16), two stacks on one box, rank padding, host/device lifecycle, base-prompt-LoRA + box-LoRA + box-with-none, and the 16 GB full-load budget (**7.07 GB**, worst case 7.79 GB). Pure CPU |
 | `_baseline_check.py` | the shared forward is **bit-identical** to the pre-regional-LoRA baseline on both existing paths (plain + SnapRef adapter). Pure CPU |
 | `_wiring_probe.py`, `_resolve_probe.py` | the wiring `test_regional_lora.py` depends on: plain CFG grows no `lora=` kwarg, a region tree reaches the forward, names resolve to files, unknown names are reported. Pure CPU |
+| `test_lora_download_auth.py` | the civitai download 403, pinned: a 307 to a pre-signed R2 URL must NOT carry the `Authorization` header (R2 reads it as SigV4 and answers `Missing x-amz-content-sha256`), while a same-host redirect keeps it. Local servers only, no network, no token |
 
 ## Tooling — used, load-bearing
 

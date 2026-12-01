@@ -77,7 +77,13 @@ GUIDANCE = 4.0
 SEED = 0
 
 t_all = time.perf_counter()
-snapshot_dir = snapshot_download("circlestone-labs/Anima-Base-v1.0-Diffusers", cache_dir="/content/hf_cache")
+_BASE_REPO = "circlestone-labs/Anima-Base-v1.0-Diffusers"
+# Same four subfolders the server reads (see runtime/pipeline.py): the transformer and the
+# llm_adapter come from the single-file ComfyUI checkpoint below, so the diffusers repo's
+# transformer/ (3.91 GB) and text_conditioner/ (269 MB) are never needed here either.
+snapshot_dir = snapshot_download(_BASE_REPO, cache_dir="/content/hf_cache",
+                                 allow_patterns=["tokenizer/*", "t5_tokenizer/*",
+                                                 "text_encoder/*", "vae/*"])
 aesthetic_snapshot = snapshot_download("circlestone-labs/Anima", cache_dir="/content/hf_cache",
                                        allow_patterns=["split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"])
 CKPT = "/content/aesthetic_v1.1.safetensors"
