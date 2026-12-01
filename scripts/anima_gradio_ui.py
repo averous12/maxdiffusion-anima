@@ -489,6 +489,12 @@ TABS_HELP = """\
 - **Generate / Interrupt** — Interrupt stops before the final decode, so no misleading half-image is written.
 - **Status** — the live stage line: denoise step, batch, seeds, preview counts.
 - **Result / Individual images** — the last image plus a gallery with each seed.
+- **Seed / Seeds** — under the result: the one seed behind a single image, or every seed in the
+  batch, in order. Image *k* uses `seed + k`. This is the quiet place to read it; the status line
+  also mentions seeds but scrolls and rewrites every tick.
+- **Use as reference** — appends the image on screen to the SnapRef list (up to three) so you can
+  feed a result back in without saving it by hand. Refuses with a message when the list is full.
+- Each mode has its **own result panel**, so a regional run never overwrites a basic result.
 
 ### Settings tab
 - **Aspect W** and **Aspect H** — free-form ratio, plus **Swap W/H** for portrait/landscape.
@@ -1617,6 +1623,132 @@ def start_gen_runs(*args):
             agg[5] = gr.update(visible=True, value=acc)
             yield tuple(agg)
 
+# --- mode routing ------------------------------------------------------------------
+# Basic and Regional each keep their own result panel, so a regional run cannot
+# overwrite the basic result (and the two can be compared without regenerating
+# either). start_gen and poll_progress still speak in one `result` + one `gallery`;
+# these thin wrappers fan that out to the active panel and leave the other untouched.
+MAX_SNAPREFS = 3
+
+
+def _is_regional(mode):
+    return str(mode or "Basic").strip().lower().startswith("reg")
+
+
+def _seed_readout():
+    """The seed(s) behind the result on screen.
+
+    The status line also mentions a seed, but it is one long paragraph that scrolls and
+    gets rewritten every tick -- this is the dedicated, quiet place to read it.
+    """
+    prog = _read_prog()
+    seeds = prog.get("seeds") or []
+    if seeds:
+        if len(seeds) == 1:
+            return f"**Seed** `{seeds[0]}`"
+        return ("**Seeds** " + ", ".join(f"`{s}`" for s in seeds)
+                + "  ·  image *k* uses seed + k")
+    seed = prog.get("seed")
+    if seed is None or int(seed) < 0:
+        seed = (_read_json(REQ_PATH) or {}).get("seed")
+    if seed is None or int(seed) < 0:
+        return ""
+    return f"**Seed** `{seed}`"
+
+
+def _route_result(outs, mode):
+    """Expand start_gen's row into both result panels, in output order."""
+    import gradio as gr
+    result, status, progress, btn, stop, gallery = outs
+    seeds = _seed_readout()
+    if _is_regional(mode):
+        return (gr.update(), status, progress, btn, stop, gr.update(),
+                result, gallery, seeds)
+    return (result, status, progress, btn, stop, gallery,
+            gr.update(), gr.update(), seeds)
+
+
+def start_gen_mode(*args):
+    """start_gen_runs, with the mode switch choosing which panel fills in."""
+    args = list(args)
+    mode = args.pop() if args else "Basic"
+    for outs in start_gen_runs(*args):
+        yield _route_result(outs, mode)
+
+
+def poll_progress_mode(mode):
+    """poll_progress, same routing. The gallery is only ever written on completion."""
+    import gradio as gr
+    result, status, progress, btn, stop, lora, dl = poll_progress()
+    seeds = _seed_readout()
+    if _is_regional(mode):
+        return (gr.update(), status, progress, btn, stop, lora, dl, result, seeds)
+    return (result, status, progress, btn, stop, lora, dl, gr.update(), seeds)
+
+
+# --- result -> SnapRef -------------------------------------------------------------
+REF_DIR = os.path.join(CONTENT, "anima_ui_refs")
+
+
+def _as_file_list(value):
+    """gr.File values come back as paths, NamedStrings or dict updates."""
+    if not value:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return _as_file_list(value.get("value"))
+    out = []
+    for item in value:
+        path = item.get("path") if isinstance(item, dict) else item
+        if isinstance(path, str):
+            out.append(path)
+    return out
+
+
+def _persist_reference(image):
+    """Write the shown result to disk so the reference list can keep pointing at it."""
+    import numpy as np
+
+    if isinstance(image, dict):
+        image = image.get("value")
+    if image is None:
+        raise ValueError("no image")
+    if isinstance(image, np.ndarray):
+        frame = Image.fromarray(image.astype("uint8"))
+    elif isinstance(image, Image.Image):
+        frame = image
+    else:
+        raise TypeError(f"unsupported image type {type(image).__name__}")
+    os.makedirs(REF_DIR, exist_ok=True)
+    path = os.path.join(REF_DIR, f"ref_{time.strftime('%Y%m%d_%H%M%S')}_"
+                                 f"{uuid.uuid4().hex[:6]}.png")
+    frame.save(path)
+    return path
+
+
+def send_result_to_snapref(existing, image):
+    """Append the result on screen to the reference list, refusing when it is full."""
+    import gradio as gr
+
+    files = _as_file_list(existing)
+    if image is None:
+        gr.Warning("Nothing to send yet - generate an image first.")
+        return gr.update(), gr.update()
+    if len(files) >= MAX_SNAPREFS:
+        gr.Warning(f"Reference list is full ({MAX_SNAPREFS} images). "
+                   "Remove one before adding another.")
+        return gr.update(), gr.update()
+    try:
+        path = _persist_reference(image)
+    except Exception as exc:
+        gr.Warning(f"Could not save the reference: {type(exc).__name__}: {exc}")
+        return gr.update(), gr.update()
+    kept = files + [path]
+    gr.Info(f"Added to references ({len(kept)}/{MAX_SNAPREFS}).")
+    return gr.update(value=kept), gr.update(value=kept)
+
+
 # ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
@@ -1836,11 +1968,26 @@ def build():
                     stop = gr.Button("Interrupt", variant="stop", size="lg", scale=4,
                                      visible=False)
             with gr.Column(scale=1, elem_id="anima-result-column"):
-                result = gr.Image(label="Your image", height=440, elem_id="anima-result")
-                # A batch temporarily replaces the single-image result in this slot.
-                gallery = gr.Gallery(label="Batch images", columns=3,
-                                     height=440, object_fit="contain", visible=False,
-                                     elem_id="anima-gallery")
+                # One result slot per mode. A regional run used to overwrite the basic
+                # result in the same Image; with two slots both survive, so you can put
+                # the same prompt through each mode and compare without regenerating.
+                with gr.Column(visible=True, elem_id="anima-result-basic") as basic_result_panel:
+                    result = gr.Image(label="Your image", height=440, elem_id="anima-result")
+                    # A batch temporarily replaces the single-image result in this slot.
+                    gallery = gr.Gallery(label="Batch images", columns=3,
+                                         height=440, object_fit="contain", visible=False,
+                                         elem_id="anima-gallery")
+                    to_ref_basic = gr.Button("Use as reference", size="sm", scale=0)
+                with gr.Column(visible=False, elem_id="anima-result-regional") as regional_result_panel:
+                    result_reg = gr.Image(label="Your image (regional)", height=440,
+                                          elem_id="anima-result-regional-img")
+                    gallery_reg = gr.Gallery(label="Batch images", columns=3,
+                                             height=440, object_fit="contain", visible=False,
+                                             elem_id="anima-gallery-regional")
+                    to_ref_reg = gr.Button("Use as reference", size="sm", scale=0)
+                # The seeds behind whatever is on screen: one value, or one per image
+                # when a batch produced several.
+                seeds_out = gr.Markdown("", elem_id="anima-seeds")
                 progress = gr.HTML(progress_bar_html(0, "idle"),
                                    elem_id="anima-progress")
                 status = gr.Textbox(label="Status", interactive=False, show_label=False,
@@ -2096,15 +2243,19 @@ def build():
 
             They are mutually exclusive views over the same widgets, so switching mode
             never copies a setting: the quick settings and the whole Settings tab are
-            declared once, above and inside the strip, and stay visible in both.
+            declared once, above and inside the strip, and stay visible in both. Each
+            mode keeps its own result panel, so neither overwrites the other's image.
             """
             import gradio as gr
-            regional = str(choice or "Basic").strip().lower().startswith("reg")
+            regional = _is_regional(choice)
             return (gr.update(visible=not regional),
+                    gr.update(visible=regional),
+                    gr.update(visible=not regional),
                     gr.update(visible=regional))
 
         mode.change(_switch_mode, inputs=[mode],
-                    outputs=[main_tabs, regional_mode_panel],
+                    outputs=[main_tabs, regional_mode_panel,
+                             basic_result_panel, regional_result_panel],
                     show_progress="hidden")
 
         # ---- persisted settings (browser localStorage) --------------------------
@@ -2121,7 +2272,7 @@ def build():
         demo.load(restore_settings, inputs=[settings], outputs=setting_inputs,
                   show_progress="hidden")
 
-        btn.click(start_gen_runs,
+        btn.click(start_gen_mode,
                   inputs=[prompt, neg, aspect_w, aspect_h, mp_target, width, height, steps,
                           seed, guidance, preview_every, batch_count, prompt_style, tags,
                           snapref_on, snapref_adapter, snapref_upload, snapref_mode, snapref_layout,
@@ -2134,9 +2285,19 @@ def build():
                           lllite_on, lllite_upload, lllite_model_pick, lllite_strength,
                           lllite_aspect, lllite_start, lllite_end,
                           runs,          # consumed by start_gen_runs, not start_gen
-                          *_regional_inputs],
-                  outputs=[result, status, progress, btn, stop, gallery],
+                          *_regional_inputs,
+                          # Appended last so start_gen_mode can pop it: *regional_values
+                          # would otherwise swallow it as a box value.
+                          mode],
+                  outputs=[result, status, progress, btn, stop, gallery,
+                           result_reg, gallery_reg, seeds_out],
                   concurrency_limit=1)  # one TPU: never interleave two requests
+        # Sending a result back as a reference, from whichever panel is on screen.
+        for _src_img, _btn in ((result, to_ref_basic), (result_reg, to_ref_reg)):
+            _btn.click(send_result_to_snapref,
+                       inputs=[snapref_upload, _src_img],
+                       outputs=[snapref_upload, snapref_preview],
+                       show_progress="hidden")
         regional_preview_btn.click(
             _regional_preview,
             inputs=_regional_inputs + [regional_common_pos, regional_common_neg] + _preview_src,
@@ -2151,8 +2312,9 @@ def build():
         # run is already over (measured: 0 events during a 21.5 s run, 32 at the
         # end). A timer tick is a plain request/response, which nothing buffers.
         timer = gr.Timer(1.0, active=True)
-        timer.tick(poll_progress, inputs=[],
-                   outputs=[result, status, progress, btn, stop, lora_state, lora_pick],
+        timer.tick(poll_progress_mode, inputs=[mode],
+                   outputs=[result, status, progress, btn, stop, lora_state, lora_pick,
+                            result_reg, seeds_out],
                    queue=False, show_progress="hidden")
         # A plain queued call, so it can run while start_gen is still streaming.
         stop.click(interrupt_gen, inputs=[], outputs=[status], queue=False)
