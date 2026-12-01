@@ -227,8 +227,6 @@ called any more. `ops/README.md` records what went and why.
 
 | Issue | Impact | Where |
 |---|---|---|
-| `adapter_block_map` assumes an iterable | `TypeError: 'int' object is not iterable` for a scalar layer count | `anima_snapref_flax.py:65` |
-| **LoRA has no tests** | 112 runtime refs, zero assertions — regressions invisible until a run looks wrong | `ops/`, `tests/` (empty) |
 | `lllite + snapref` untested | jit exists and kwargs are unit-tested, but it has never produced a pixel | — |
 | Pose adherence unverified | effect proven (643,837 px differ), correctness not | `VALIDATION_MATRIX.md` §4 |
 | `handle_request` still 467 lines, depth 16 | readable as a unit, but internally still deeply nested | `REFACTOR_PLAN.md` Phase 1 |

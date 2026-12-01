@@ -97,8 +97,6 @@ lot of runtime code and no tests.
 
 | Defect | Effect | Where |
 |---|---|---|
-| `adapter_block_map` assumes an iterable | `TypeError: 'int' object is not iterable` for a scalar layer count | `anima_snapref_flax.py:65` |
-| LoRA has no test | regressions are invisible until a run looks wrong | `ops/`, `tests/` (empty) |
 | `lllite + snapref` untested | the one combination most likely to be silently broken | — |
 
 ---

@@ -95,9 +95,6 @@ class LLLite:
   cond: Dict[str, jnp.ndarray]
   blocks: Dict[Tuple[int, str], Dict[str, jnp.ndarray]]
 
-  def has(self, block_index: int, target: str) -> bool:
-    return (block_index, target) in self.blocks
-
 
 def _to_hwio(w: np.ndarray) -> jnp.ndarray:
   """torch Conv2d (out, in, kh, kw) -> JAX (kh, kw, in, out)."""
@@ -405,7 +402,7 @@ def apply_module(lllite: LLLite, x, cond_emb, block_index: int, target: str, str
 def stack_lllite_weights(lllite: LLLite, num_layers: Optional[int] = None):
   """Fold the per-block modules into per-layer stacked leaves, the layout nn.scan wants.
 
-  Same idiom as the SnapRef LoRA tree and `stack_block_params`: every leaf gains a leading
+  Same idiom as the SnapRef LoRA tree: every leaf gains a leading
   axis of length num_layers, so the weights ride through the scanned body as a scan input
   and only one copy exists. Returns {target: {param_name: (num_layers, ...)}}.
   """
@@ -429,7 +426,7 @@ def stack_lllite_weights(lllite: LLLite, num_layers: Optional[int] = None):
 
 
 def attention_inputs_w(lllite_w, x, cond_emb, strength, is_self: bool, context=None):
-  """`attention_inputs` against a per-layer weight dict (the nn.scan path).
+  """Per-layer twin of the block input construction (the nn.scan path).
 
   Same hook points, but the layer's module weights arrive as a slice of the stacked tree
   rather than being looked up by block index — which is what lets LLLite ride the scan.
@@ -444,21 +441,6 @@ def attention_inputs_w(lllite_w, x, cond_emb, strength, is_self: bool, context=N
     return edit("cross_attn_q"), ctx, ctx
   return edit("self_attn_q"), edit("self_attn_k"), edit("self_attn_v")
 
-
-def attention_inputs(lllite: LLLite, x, cond_emb, block_index: int, strength: float,
-                     is_self: bool, context=None):
-  """The (q_in, k_in, v_in) the projections should consume.
-
-  The reference patches these before `q_proj`/`k_proj`/`v_proj` (predict2.py:160-179). In
-  self-attention all three start as `x`; in cross-attention only q comes from `x`.
-  """
-  ctx = x if context is None else context
-  if not is_self:
-    return apply_module(lllite, x, cond_emb, block_index, "cross_attn_q", strength), ctx, ctx
-  q_in = apply_module(lllite, x, cond_emb, block_index, "self_attn_q", strength)
-  k_in = apply_module(lllite, x, cond_emb, block_index, "self_attn_k", strength)
-  v_in = apply_module(lllite, x, cond_emb, block_index, "self_attn_v", strength)
-  return q_in, k_in, v_in
 
 
 def time_snr_shift(alpha: float, t: float) -> float:

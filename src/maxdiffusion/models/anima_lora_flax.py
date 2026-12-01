@@ -125,25 +125,6 @@ def _suffix_from_diffusers_module(module):
     return module.replace(".", "_")
 
 
-def detect_lora_format(path):
-    """Return 'comfyui', 'diffusers', 'mixed' or 'unknown' for a LoRA file."""
-    comfy = diffusers = 0
-    with safe_open(path, framework="numpy") as s:
-        for key in s.keys():
-            if key.startswith(_LLM_ADAPTER):
-                continue
-            if _COMFY_RE.match(key):
-                comfy += 1
-            elif _DIFFUSERS_RE.match(key):
-                diffusers += 1
-    if comfy and diffusers:
-        return "mixed"
-    if comfy:
-        return "comfyui"
-    if diffusers:
-        return "diffusers"
-    return "unknown"
-
 
 def _new_slot(targets, layer_idx, linen_rest):
     target_key = ("scan", "b") + linen_rest + ("kernel",)
@@ -221,25 +202,6 @@ def _normalise_loras(loras):
             out.append((path, float(scale)))
     return out
 
-
-def _parse_anima_lora_file(path):
-    """Compatibility helper: materialise one LoRA's deltas as arrays.
-
-    Kept for tests and callers that want everything in memory. The merge path
-    does NOT use this — it streams per target so resident memory stays flat.
-    """
-    parsed = {}
-    with safe_open(path, framework="numpy") as s:
-        idx = _index_lora(s)
-        for target_key, per_layer in idx["targets"].items():
-            for layer_idx, e in per_layer.items():
-                entry = {"down": None, "up": None, "alpha": e["alpha"]}
-                if e["down"] is not None:
-                    entry["down"] = s.get_tensor(e["down"]).astype(np.float32)
-                if e["up"] is not None:
-                    entry["up"] = s.get_tensor(e["up"]).astype(np.float32)
-                parsed.setdefault(layer_idx, {})[target_key] = entry
-    return parsed, ({idx["format"]} if idx["format"] != "unknown" else set())
 
 
 def _merge_anima_loras_numpy(flat_params, loras, dtype=jnp.bfloat16):
@@ -670,10 +632,6 @@ def merge_anima_loras_into_flat_params(flat_params, loras, dtype=jnp.bfloat16,
         return _merge_anima_loras_jax(flat_params, handles, indexes, specs)
 
 
-def merge_anima_lora_into_flat_params(flat_params, lora_path, scale=1.0, dtype=jnp.bfloat16):
-    """Single-LoRA wrapper kept for existing callers."""
-    return merge_anima_loras_into_flat_params(flat_params, [(lora_path, scale)], dtype=dtype)
-
 
 def load_and_merge_anima_loras(model_params, loras, dtype=jnp.bfloat16):
     """Flatten, merge one or more LoRAs, unflatten.
@@ -692,7 +650,3 @@ def load_and_merge_anima_loras(model_params, loras, dtype=jnp.bfloat16):
     flat, stats = merge_anima_loras_into_flat_params(flat, loras, dtype=dtype)
     return unflatten_dict(flat), stats
 
-
-def load_and_merge_anima_lora(model_params, lora_path, scale=1.0, dtype=jnp.bfloat16):
-    """Single-LoRA wrapper kept for existing callers."""
-    return load_and_merge_anima_loras(model_params, [(lora_path, scale)], dtype=dtype)

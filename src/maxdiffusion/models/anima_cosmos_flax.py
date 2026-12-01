@@ -501,69 +501,6 @@ def _transpose_weight(value):
   return value.T if value.ndim == 2 else value
 
 
-def stack_block_params(converted, num_layers):
-  """Fold per-block unrolled params into the nn.scan layout.
-
-  ('transformer_blocks_i', *rest) for i in 0..N-1  ->  ('scan', 'b', *rest)
-  with a leading axis of length N. Leaves non-block entries untouched.
-  """
-  out = {}
-  block_keys = None
-  for i in range(num_layers):
-    prefix = f"transformer_blocks_{i}"
-    for k, v in converted.items():
-      if k[0] != prefix:
-        continue
-      rest = k[1:]
-      if block_keys is None:
-        block_keys = set()
-      block_keys.add(rest)
-      out.setdefault(("scan", "b") + rest, []).append((i, v))
-  if block_keys is None:
-    raise ValueError("stack_block_params: no per-block params found")
-  stacked = {}
-  for k, vals in out.items():
-    vals.sort(key=lambda t: t[0])
-    if len(vals) != num_layers:
-      raise ValueError(f"{k}: expected {num_layers} layers, got {len(vals)}")
-    stacked[k] = jnp.stack([v for _, v in vals], axis=0)
-  for k, v in converted.items():
-    if k[0].startswith("transformer_blocks_"):
-      continue
-    stacked[k] = v
-  return stacked
-
-
-def unstack_block_params(params, num_layers):
-  """Inverse of stack_block_params: ('scan','b',*rest) -> ('transformer_blocks_i', *rest).
-
-  A generic utility for moving a stacked param tree back to the unrolled layout, e.g. to
-  run the per-layer block loop for debugging or per-block inspection. LLLite does NOT need
-  it: its weights ride the scan as a per-layer input (see stack_lllite_weights).
-  """
-  from flax.traverse_util import flatten_dict, unflatten_dict
-  try:
-    flat = flatten_dict(params)
-  except (TypeError, ValueError):
-    flat = dict(params)
-
-  out = {}
-  seen_scan = False
-  for key, value in flat.items():
-    if len(key) >= 2 and key[0] == "scan" and key[1] == "b":
-      seen_scan = True
-      rest = tuple(key[2:])
-      n = int(value.shape[0])
-      if n != num_layers:
-        raise ValueError(f"unstack_block_params: {key} has {n} layers, expected {num_layers}")
-      for i in range(num_layers):
-        out[(f"transformer_blocks_{i}",) + rest] = value[i]
-    else:
-      out[key] = value
-  if not seen_scan:
-    raise ValueError("unstack_block_params: no ('scan','b',...) leaves found; params are "
-                     "already per-block or in an unexpected layout")
-  return unflatten_dict(out)
 
 
 def _aesthetic_get(available, name):

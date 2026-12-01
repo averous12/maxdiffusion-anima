@@ -133,7 +133,8 @@ def load_and_convert_qwen3_weights(safetensors_path: str, jax_params: dict, conf
 
   # Helper to transpose and cast weight
   def get_w(name: str, transpose: bool = True) -> np.ndarray:
-    nonlocal torch_weights
+    # No `nonlocal`: this closure only reads torch_weights. Declaring it nonlocal
+    # without ever assigning it was a leftover that pyflakes rightly flagged.
     if name not in torch_weights:
       # Anima's Diffusers text encoder stores the Qwen3 base model without
       # the `model.` prefix used by causal-LM checkpoints.

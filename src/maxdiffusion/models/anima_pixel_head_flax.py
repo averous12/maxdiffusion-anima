@@ -190,9 +190,6 @@ def parse_sigma_ranges(stamp):
   return tuple(out) or DEFAULT_SIGMA_RANGES
 
 
-def out_of_range(sigma, ranges=DEFAULT_SIGMA_RANGES):
-  return not any(lo - SIGMA_TOL <= sigma <= hi + SIGMA_TOL for lo, hi in ranges)
-
 
 def load_pixel_head(path, dtype=jnp.float32):
   """Load a released pixel head -> (module, params, info dict).

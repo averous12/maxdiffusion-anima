@@ -60,18 +60,6 @@ class SnapRefError(ValueError):
   """Raised when an adapter file or setting is not usable."""
 
 
-def adapter_block_map(adapter_layers, model_layers):
-  """Which model block each adapter block belongs to (28 -> 40 for Anima-2.9B), as in the node."""
-  indices = set(int(i) for i in adapter_layers)
-  if not indices:
-    raise SnapRefError("adapter has no diffusion block weights")
-  if max(indices) + 1 == model_layers:
-    return tuple(range(model_layers))
-  if model_layers == 40 and indices == set(range(28)):
-    return tuple(i for i in range(40) if i not in _INSERTED_29B)
-  raise SnapRefError(f"adapter covers {max(indices) + 1} blocks but the model has {model_layers}; "
-                     "only the native layout and the 28-to-40 Anima-2.9B expansion are supported")
-
 
 @dataclass
 class SnapRefAdapter:

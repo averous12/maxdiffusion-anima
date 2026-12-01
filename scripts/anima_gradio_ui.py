@@ -54,10 +54,8 @@ REQ_PATH = os.path.join(CONTENT, "anima_request.json")
 PROG_PATH = os.path.join(CONTENT, "anima_progress.json")
 # LoRA support reuses the CLI boot path rather than a parallel one.
 LORA_DIR = os.path.join(CONTENT, "anima_lora")
-JOB_PATH = os.path.join(CONTENT, "anima_job.json")
 LAUNCH_LOG = os.path.join(CONTENT, "server_launch.log")
 VENV_PY = os.path.join(CONTENT, "maxdiffusion", ".venv", "bin", "python")
-BOOT_SCRIPT = os.path.join(CONTENT, "anima_job.py")
 # Where a running boot announces itself, so a UI restart (watchdog) does not
 # forget that the sampler is mid-reboot.
 REBOOT_PATH = os.path.join(CONTENT, "anima_reboot.json")
@@ -844,7 +842,6 @@ _REBOOT = {"active": False, "t0": 0.0, "proc": None, "names": [], "scale": 1.0}
 _DL_HANDLED = {"key": None}
 REBOOT_TIMEOUT_S = 1500.0
 SWAP_TIMEOUT_S = 180.0          # a merge is seconds; this only bounds a dead/absent server
-REBOOT_HINT = "about 4-5 minutes"
 
 
 LLLITE_DIRS = [d for d in (os.environ.get("ANIMA_LLLITE_DIR", "").strip(),
