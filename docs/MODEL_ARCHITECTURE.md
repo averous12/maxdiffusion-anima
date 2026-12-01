@@ -210,10 +210,10 @@ Not proven — do not claim these:
 
 ## 6. ops/ — probes, not library code
 
-58 files. They are checks and diagnostics, not an API surface:
+57 files. They are checks and diagnostics, not an API surface:
 
 * `lllite_*` (4) — `lllite_parity.py`, `lllite_scan_test.py`, `lllite_full_forward.py`, `lllite_block_hook.py`: the four checks in §5
-* `test_*` (33) — the runnable suite: control modes, forward adapters/equivalence, the server and UI contracts, regional editor and per-region LoRA, the run plan, result panels, the watchdog. `ops/run_all_checks.py` runs them all
+* `test_*` (34) — the runnable suite: control modes, forward adapters/equivalence, the server and UI contracts, regional editor and per-region LoRA, the run plan, result panels, the watchdog, the LLLite request boundary. `ops/run_all_checks.py` runs them all
 * `snapref_*` (3) — the minimum needed to redo the SnapRef investigation: a scan driver, a weight fetcher and a reference builder. Probes, not assertions
 * `cpu_*`, `webui_*` (8) — Colab-CPU setup, boot, drive and UI screenshot helpers
 * `_baseline_check.py` + `baseline_forward.npz` — the forward is bit-identical to the pre-regional-LoRA baseline
