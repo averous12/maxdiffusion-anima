@@ -488,6 +488,11 @@ TABS_HELP = """\
 - **VAE preview every N steps** — live preview, **off by default**. Every preview decodes the whole batch, and in pixel decode the first one also compiles the VAE (~50 s at 1024 px) inside the run.
 - **Generate / Interrupt** — Interrupt stops before the final decode, so no misleading half-image is written.
 - **Status** — the live stage line: denoise step, batch, seeds, preview counts.
+- **Progress bar** — the whole run, not just the denoise loop: LoRA merge, text encode,
+  reference encode, control image, regional prompt encoding, then one unit per denoise step,
+  then the decode. The total is fixed before the run starts, so the bar moves during the slow
+  prep phases that used to sit at 0%. An older server that publishes no plan falls back to
+  plain step counting.
 - **Result / Individual images** — the last image plus a gallery with each seed.
 - **Seed / Seeds** — under the result: the one seed behind a single image, or every seed in the
   batch, in order. Image *k* uses `seed + k`. This is the quiet place to read it; the status line
@@ -701,6 +706,35 @@ Turbo with 8–12 steps are the effective levers.
 SnapRef must be enabled and the adapter version must match the installed file. A reference
 on a *regional box* is independent of the global SnapRef toggle.
 """
+
+
+def _progress_frac(prog, fallback_steps=None):
+    """(percent, label) for the bar.
+
+    The backend publishes the whole run as units -- lora merge, text encode, reference
+    encode, control image, regional prompts, one per denoise step, then the decode -- so
+    the bar advances during the parts that used to sit at 0%. Records from an older
+    server have no `total_units`; those fall back to the plain denoise counters.
+    """
+    total = prog.get("total_units")
+    if total:
+        done = float(prog.get("done_units") or 0.0)
+        pct = int(round(100.0 * done / max(1e-9, float(total))))
+        phase = prog.get("phase") or ""
+        if phase == "denoise":
+            steps = prog.get("steps")
+            step = prog.get("step")
+            label = f"denoise {step}/{steps}" if steps else "denoising"
+        elif phase == "done":
+            label = "done"
+        elif phase:
+            label = phase
+        else:
+            label = "working"
+        return min(pct, 100), label
+    steps = prog.get("steps") or fallback_steps or 1
+    step = prog.get("step") or 0
+    return int(round(100.0 * step / max(1, steps))), f"step {step}/{steps}"
 
 
 def _status_line(prog, fallback_steps, preview_every=None):
@@ -1324,7 +1358,7 @@ def poll_progress():
     # off" on runs that are plainly producing previews.
     requested = _read_json(REQ_PATH) or {}
     status = _status_line(prog, steps, int(requested.get("preview_every") or 0))
-    pct = 100 if stage == "done" else int(round(100.0 * step / max(1, steps)))
+    pct, phase_label = _progress_frac(prog, steps)
 
     # Only touch the image while a run is in flight: once it ends, the final
     # grid from start_gen must stay on screen rather than being replaced by the
@@ -1335,7 +1369,7 @@ def poll_progress():
         if loaded is not None:
             snap = loaded
 
-    return (snap, status, progress_bar_html(pct, f"step {step}/{steps}"),
+    return (snap, status, progress_bar_html(pct, phase_label),
             gr.update(visible=not busy, interactive=not busy), gr.update(visible=busy),
             _lora_state_html(), dl_update)
 
@@ -1479,7 +1513,7 @@ def start_gen(prompt, neg, aspect_w, aspect_h, mp_label, width, height, steps, s
             status = _status_line(prog, req["steps"], req["preview_every"])
         snap = _read_img(SNAP_PATH, newer_than=t_submit - 1) if mine else None
         done_steps = int(prog.get("step") or 0) if mine else 0
-        pct = int(round(100.0 * done_steps / max(1, int(req["steps"]))))
+        pct, phase_label = _progress_frac(prog, int(req["steps"]))
         if stage == "done":
             images = [im for im in (_read_img(p) for p in prog.get("images", [])) if im is not None]
             seeds = prog.get("seeds") or []
@@ -1506,7 +1540,7 @@ def start_gen(prompt, neg, aspect_w, aspect_h, mp_label, width, height, steps, s
             return
         if stage == "interrupted":
             _RUN_ACTIVE["flag"] = False
-            yield snap, status, progress_bar_html(pct, f"step {done_steps}/{int(req['steps'])}"), *IDLE, []
+            yield snap, status, progress_bar_html(pct, phase_label), *IDLE, []
             return
         if stage == "error":
             _RUN_ACTIVE["flag"] = False
@@ -1515,7 +1549,7 @@ def start_gen(prompt, neg, aspect_w, aspect_h, mp_label, width, height, steps, s
         marker = (prog.get("t"), prog.get("step"), stage, prog.get("preview_step"))
         if marker != seen:
             seen = marker
-            yield snap, status, progress_bar_html(pct, f"step {done_steps}/{int(req['steps'])}"), *BUSY, []
+            yield snap, status, progress_bar_html(pct, phase_label), *BUSY, []
         time.sleep(0.5)
     # Render the last progress record instead of dumping a raw dict: a timeout line full of
     # Python dict syntax was unreadable, and hid the one field that explains a stall (stage).

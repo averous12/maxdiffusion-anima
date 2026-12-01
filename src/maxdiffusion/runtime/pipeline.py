@@ -114,6 +114,62 @@ def write_prog(**kw):
         pass
 
 
+class _Plan:
+    """The whole generation as a fixed number of units, decided before it starts.
+
+    The denoise loop alone is NOT the run: a request also pays for a LoRA merge, the
+    text encode, reference encoding, the control image, regional prompt encoding and the
+    final decode, and those can dominate a short run (a cold SnapRef prepare measured
+    ~108 s against a 40 s denoise). A bar driven only by `step/steps` therefore sits at
+    0% for the slowest part and then jumps.
+
+    Each blocking phase is worth one unit, the denoise loop is worth its step count, and
+    the decode is one more. Every progress record carries `done_units`, `total_units` and
+    the `phase` it belongs to, so a client can show a single honest bar.
+    """
+
+    def __init__(self):
+        self._phases = []
+        self._units = {}
+
+    def add(self, name, units=1):
+        units = int(units)
+        if units <= 0 or name in self._units:
+            return self
+        self._phases.append(name)
+        self._units[name] = units
+        return self
+
+    @property
+    def total(self):
+        return sum(self._units.values())
+
+    def before(self, name):
+        """Units completed once `name` starts (0 if the phase is not in the plan)."""
+        done = 0
+        for phase in self._phases:
+            if phase == name:
+                return done
+            done += self._units[phase]
+        return done
+
+    def units_of(self, name):
+        return self._units.get(name, 0)
+
+    def at(self, name, frac=0.0):
+        """Progress record fields for being `frac` of the way through `name`."""
+        frac = min(max(float(frac), 0.0), 1.0)
+        return {"phase": name,
+                "done_units": round(self.before(name) + frac * self.units_of(name), 3),
+                "total_units": self.total}
+
+    def finished(self):
+        return {"phase": "done", "done_units": self.total, "total_units": self.total}
+
+    def describe(self):
+        return " + ".join(f"{p}:{self._units[p]}" for p in self._phases)
+
+
 def token_weights(offsets, cw, text):
     """Per-token weight = mean char weight over the token's span (leading spaces ignored)."""
     tw = np.ones(len(offsets), np.float32)
@@ -1260,6 +1316,27 @@ def handle_request(d, gen_id):
                 log(f"prompt requests {len(_want)} LoRA(s), already merged -> no swap")
         BATCH = max(1, min(8, int(d.get("batch_count", 1) or 1)))
         H, W, STEPS, GUIDANCE, SEED = d["height"], d["width"], d["steps"], d["guidance"], d["seed"]
+
+        # ---- the run's unit plan, decided before the first slow call ------------------
+        # These are the SAME predicates the phases below use, so the total matches what
+        # this request will actually do: a LoRA merge only counts when one happened, a
+        # reference only when one is supplied, and so on. If a phase is skipped later
+        # anyway (cache hit), the final record snaps the bar to 100%.
+        plan = _Plan()
+        if _lora_note.get("lora_swapped"):
+            plan.add("lora merge")
+        plan.add("text encode")
+        _snap_req = d.get("snapref") or {}
+        if _snap_req and _snap_req.get("enabled", True) and (_snap_req.get("images") or []):
+            plan.add("reference encode")
+        _ctl_req = d.get("lllite") or {}
+        if _ctl_req and _ctl_req.get("enabled", True) and _ctl_req.get("image") is not None:
+            plan.add("control image")
+        if d.get("regional") or d.get("regions"):
+            plan.add("regional prompts")
+        plan.add("denoise", int(STEPS))
+        plan.add("decode")
+        log(f"plan: {plan.describe()} = {plan.total} units")
         OUT = d["out"]
         PREV_EVERY = int(d.get("preview_every", 0) or 0)   # no previews unless asked: in pixel
         # decode the first preview compiles the VAE (~50 s at 1024 px)
@@ -1290,7 +1367,7 @@ def handle_request(d, gen_id):
         g0 = time.perf_counter()
 
         write_prog(stage="text-encoding", step=0, steps=STEPS, seed=int(SEED), seeds=seeds,
-                   gen_id=gen_id, batch_total=BATCH)
+                   gen_id=gen_id, batch_total=BATCH, **plan.at("text encode"))
         # Prompt-control scheduling: every distinct state the schedule passes through is
         # encoded once up front, then the denoise loop indexes the right one per step.
         # All states share the same (1,512,1024) shape, so switching costs no recompile.
@@ -1308,7 +1385,8 @@ def handle_request(d, gen_id):
                                   set(neg_plan["breakpoints"])) if 0 < b < 1]
         write_prog(stage="text-encoded", step=0, steps=STEPS, seed=int(SEED), seeds=seeds,
                    gen_id=gen_id, batch_total=BATCH,
-                   prompt_states=prompt_states, prompt_switches=prompt_switches)
+                   prompt_states=prompt_states, prompt_switches=prompt_switches,
+                   **plan.at("text encode", 1.0))
 
         sched = FlaxFlowMatchScheduler()
         st = FlowMatchSchedulerState.create()
@@ -1322,13 +1400,15 @@ def handle_request(d, gen_id):
         # time is spent preparing a run that cannot be honoured.
         modes = resolve_control_modes(d)
         write_prog(stage="modes", step=0, steps=STEPS, seed=int(SEED), seeds=seeds,
-                   gen_id=gen_id, batch_total=BATCH, note=f"mode {modes['mode']}")
+                   gen_id=gen_id, batch_total=BATCH, note=f"mode {modes['mode']}",
+                   **plan.at("text encode", 1.0))
         # SnapRef: opt-in reference adapter. Absent/off keeps the plain path untouched.
         _snap = d.get("snapref") or {}
         snap_info = {}
         if _snap and _snap.get("enabled", True) and (_snap.get("images") or []):
             write_prog(stage="snapref", step=0, steps=STEPS, seed=int(SEED), seeds=seeds,
-                       gen_id=gen_id, batch_total=BATCH, note="encoding reference")
+                       gen_id=gen_id, batch_total=BATCH, note="encoding reference",
+                       **plan.at("reference encode"))
             snap_info = prepare_snapref(_snap, (H, W))
             _snap["_sizes"] = snap_info["sizes"]
             _snap["_weights"] = snap_info["weights"]
@@ -1345,7 +1425,8 @@ def handle_request(d, gen_id):
         lllite_info = {}
         if _lllite and _lllite.get("enabled", True) and _lllite.get("image") is not None:
             write_prog(stage="lllite", step=0, steps=STEPS, seed=int(SEED), seeds=seeds,
-                       gen_id=gen_id, batch_total=BATCH, note="encoding control image")
+                       gen_id=gen_id, batch_total=BATCH, note="encoding control image",
+                       **plan.at("control image"))
             _ll = get_lllite(_lllite.get("model"))
             lllite_info = {
                 "w": _ll["w"],
@@ -1370,7 +1451,8 @@ def handle_request(d, gen_id):
         regional_active = {}
         if regional_specs:
             write_prog(stage="regional-text", step=0, steps=STEPS, seed=int(SEED), seeds=seeds,
-                       gen_id=gen_id, batch_total=BATCH, note="encoding regional prompts")
+                       gen_id=gen_id, batch_total=BATCH, note="encoding regional prompts",
+                       **plan.at("regional prompts"))
             regional_info = prepare_regional(regional_specs, (H, W), STEPS, style, tags,
                                              int(SEED), _n, common=d.get("common"),
                                              global_snapref=(_snap or None))
@@ -1404,7 +1486,7 @@ def handle_request(d, gen_id):
         if (BATCH, H, W) not in _tf_compiled:
             log(f"new transformer shape batch={BATCH} {H}x{W}: XLA compile on first step")
             write_prog(stage="compiling", step=0, note=f"transformer {BATCH}x{W}x{H}",
-                       **common, **_pv_state())
+                       **common, **_pv_state(), **plan.at("denoise"))
         # An interrupt is a file the client creates; checked every step so a stop
         # lands within ~1 step (~0.5 s) instead of finishing the whole run.
         try:
@@ -1449,6 +1531,7 @@ def handle_request(d, gen_id):
                 _interrupted = True
                 log(f"INTERRUPT at step {i}/{STEPS}; aborting before decode")
                 write_prog(stage="interrupted", step=i, steps=STEPS,
+                           **plan.at("denoise", i / max(1, STEPS)),
                            **common, **_pv_state())
                 break
             context = pos_ctxs[pos_map[i]]
@@ -1573,7 +1656,8 @@ def handle_request(d, gen_id):
             ms = round((step_s - first_s) / i * 1000.0, 1) if i > 0 else round(step_s * 1000.0, 1)
             if i % 2 == 0 or i == STEPS - 1:
                 write_prog(stage="denoise", step=i + 1, ms_per_step=ms, guidance=GUIDANCE,
-                           **common, **_pv_state())
+                           **common, **_pv_state(),
+                           **plan.at("denoise", (i + 1) / max(1, STEPS)))
             if PREV_EVERY and not prev_giveup and ((i + 1) % PREV_EVERY == 0 or i == STEPS - 1):
                 # A failed preview must never be silent: the old handler logged one line and
                 # carried on, so the UI showed snap=None forever behind a healthy status line
@@ -1587,7 +1671,8 @@ def handle_request(d, gen_id):
                 try:
                     if (H, W) not in _vae_compiled and (H, W) not in _vae_failed:
                         write_prog(stage="compiling", step=i + 1, note=f"VAE decode {W}x{H}",
-                                   **common, **_pv_state())
+                                   **common, **_pv_state(),
+                                   **plan.at("denoise", (i + 1) / max(1, STEPS)))
                     _imgs = decode_latents(latents)
                     _pv_stage = "preview write"
                     save_u8(make_grid_u8(_imgs), SNAP_PATH)
@@ -1601,7 +1686,8 @@ def handle_request(d, gen_id):
                     prev_err = ""      # a recovered preview must not keep reporting failure
                     write_prog(stage="denoise", step=i + 1, preview_step=i + 1,
                                preview_s=round(prev_total, 2), ms_per_step=ms,
-                               guidance=GUIDANCE, **common, **_pv_state())
+                               guidance=GUIDANCE, **common, **_pv_state(),
+                               **plan.at("denoise", (i + 1) / max(1, STEPS)))
                 except Exception as _e:
                     prev_total += time.perf_counter() - _pv_t0
                     prev_fail += 1
@@ -1615,7 +1701,8 @@ def handle_request(d, gen_id):
                         log(f"previews disabled after {prev_fail} consecutive failures; "
                             f"denoise continues to completion")
                     write_prog(stage="denoise", step=i + 1, ms_per_step=ms,
-                               guidance=GUIDANCE, **common, **_pv_state())
+                               guidance=GUIDANCE, **common, **_pv_state(),
+                               **plan.at("denoise", (i + 1) / max(1, STEPS)))
         latents.block_until_ready()
         if _interrupted:
             # Skip the VAE decode entirely: the run was cancelled, so producing
@@ -1625,7 +1712,7 @@ def handle_request(d, gen_id):
             last_mtime = os.path.getmtime(REQ_PATH)
             return False
         denoise_s = time.perf_counter() - d0 - prev_total
-        write_prog(stage="decode", step=STEPS, **common, **_pv_state())
+        write_prog(stage="decode", step=STEPS, **common, **_pv_state(), **plan.at("decode"))
         v0 = time.perf_counter()
         if _want_pixel and x_last is not None and f_last is not None:
             u8s = pixel_decode_images(f_last, x_last, d.get("pixel_head"))
@@ -1655,6 +1742,7 @@ def handle_request(d, gen_id):
         log(f"GEN DONE {OUT} {H}x{W} batch {BATCH} seeds {seeds[0]}..{seeds[-1]} "
             f"denoise {denoise_s:.1f}s decode {decode_s:.1f}s total {total_s:.1f}s")
         write_prog(stage="done", step=STEPS, out=OUT, grid=OUT, images=images,
+                   **plan.finished(),
                    elapsed_s=round(total_s, 1), denoise_s=round(denoise_s, 1),
                    decode_s=round(decode_s, 1), height=H, width=W, hbm=hbm_stats(),
                    decode_kind=decode_kind, **common, **_pv_state())
@@ -1729,7 +1817,9 @@ def serve():
                            merge_seconds=round(t_merge, 3),
                            put_seconds=round(t_put, 3),
                            merged=stats.get("merged"), skipped=stats.get("skipped"),
-                           loras=[{"path": p, "scale": s} for p, s in specs])
+                           loras=[{"path": p, "scale": s} for p, s in specs],
+                           # A standalone swap is its own request: one unit, already done.
+                           phase="lora merge", done_units=1, total_units=1)
                 json.dump({**d, "go": False, "status": "swapped",
                            "swap_seconds": round(secs, 3)}, open(REQ_PATH, "w"))
             except Exception:
