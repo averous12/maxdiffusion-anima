@@ -275,6 +275,90 @@ def download(dl_url, target):
     return done
 
 
+def civitai_parts(url):
+    """(host, kind, ident, file_id) for a CivitAI link; kind is "version" or "model".
+
+    `resolve_url` is deliberately network-free, so it can only invent a placeholder name
+    (`civitai_<id>`) and say nothing about the real file. The two link shapes need different
+    endpoints, which is why kind matters: `models/<id>` carries a MODEL id, while
+    `api/download/models/<id>` carries a VERSION id. A `modelVersionId=` on a page link pins
+    which version, so that becomes the version id.
+    """
+    u = (url or "").strip()
+    m = re.search(r"civitai\.[a-z]+/(models|api/download/models)/(\d+)", u)
+    if not m:
+        return "", "", "", ""
+    hm = re.search(r"https?://([^/\s]+)", u)
+    host = hm.group(1) if hm else "civitai.com"
+    kind = "model" if m.group(1) == "models" else "version"
+    ident = m.group(2)
+    version_param = ""
+    file_id = ""
+    q = u.split("?", 1)[1] if "?" in u else ""
+    for part in q.split("&"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if k.lower() == "fileid":
+                file_id = v
+            elif k.lower() in ("modelversionid", "version"):
+                version_param = v
+    if kind == "model" and version_param.isdigit():
+        kind, ident = "version", version_param
+    return host, kind, ident, file_id
+
+
+def civitai_meta_name(url):
+    """The filename CivitAI reports for the file behind `url`, or "".
+
+    The download route only knows a version id, and it answers with a 307 to an R2 pre-signed
+    URL whose response carries no Content-Disposition -- so neither the URL nor the response
+    can name the file. The metadata can, and it is the same answer the site shows.
+
+    Never raises: a nicer filename is not worth failing a 600 MB download over.
+    """
+    host, kind, ident, file_id = civitai_parts(url)
+    if not host or not ident.isdigit():
+        return ""
+    if kind == "version":
+        endpoint = f"https://{host}/api/v1/model-versions/{ident}"
+    else:
+        endpoint = f"https://{host}/api/v1/models/{ident}"
+    hdrs = {"User-Agent": UA}
+    if CIVITAI_TOKEN:
+        hdrs["Authorization"] = f"Bearer {CIVITAI_TOKEN}"
+    try:
+        req = urllib.request.Request(endpoint, headers=hdrs)
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+    except Exception:
+        return ""
+
+    if kind == "model":
+        # The list is newest-first; the download route hands back the newest by default.
+        versions = [v for v in (data.get("modelVersions") or []) if isinstance(v, dict)]
+        if not versions:
+            return ""
+        data = versions[0]
+
+    files = [f for f in (data.get("files") or []) if isinstance(f, dict)]
+    if file_id:
+        for f in files:
+            if str(f.get("id")) == str(file_id):
+                name = str(f.get("name") or "")
+                return sanitize_name(name) if name else ""
+    # No fileId: the primary model file is the one the download route would hand back,
+    # so prefer it over a preview image or a training data zip.
+    for f in files:
+        name = str(f.get("name") or "")
+        if str(f.get("type", "")).lower() == "model" and name.lower().endswith(".safetensors"):
+            return sanitize_name(name)
+    for f in files:
+        name = str(f.get("name") or "")
+        if name.lower().endswith(".safetensors"):
+            return sanitize_name(name)
+    return ""
+
+
 def main(argv):
     if len(argv) < 2:
         print("usage: add_lora.py <url> [filename]", file=sys.stderr)
@@ -291,6 +375,14 @@ def main(argv):
             dl_url, name = hf_pick_file(url)
         if not name:
             raise ValueError("could not work out a filename; pass one explicitly")
+        # `resolve_url` is network-free, so for CivitAI it can only leave a placeholder. Ask the
+        # version metadata for the real name before committing to a target path: otherwise every
+        # download lands as `civitai_12345.safetensors` and the picker is unreadable.
+        if not name_hint and re.match(r"^civitai_\d+(_f\d+)?\.safetensors$", name):
+            real = civitai_meta_name(url)
+            if real and real != name:
+                name = real
+                write_state(status="resolving", url=url, note=f"named {real}")
         target = os.path.join(LORA_DIR, name)
         if os.path.exists(target):
             # Re-validate and reuse: a second click must not re-download 600 MB.
