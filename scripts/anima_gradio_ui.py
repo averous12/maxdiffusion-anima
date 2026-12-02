@@ -1994,6 +1994,33 @@ def progress_bar_html(pct, text=""):
 SETTING_KEYS = ["prompt", "neg", "prompt_style", "tags", "steps", "guidance",
                 "seed", "preview_every", "batch_count", "aspect_w", "aspect_h",
                 "mp_target", "width", "height"]
+SETTINGS_NAME = "anima_ui_settings.json"
+
+
+def _settings_path():
+    """Where the form's values live between sessions, or None when server-side storage is off.
+
+    BrowserState alone does not cross sessions here: localStorage is scoped to the page ORIGIN
+    and a quick tunnel hands out a fresh random hostname on every boot, so the next session is a
+    new origin with an empty store.
+
+    A server-side file fixes that but is SHARED: this UI has no auth and is meant to be handed to
+    friends, so a single file would let one person's prompt overwrite everyone else's. It is
+    therefore opt-in (`ANIMA_UI_SETTINGS=1`, which is right for a single-user bench and wrong for
+    a shared one) and lives in ANIMA_SAVE_DIR (Drive) when it is mounted, because nothing on the
+    VM outlives a teardown.
+    """
+    if not _settings_shared_ok():
+        return None
+    durable = save_dir()
+    if durable and os.path.isdir(durable):
+        return os.path.join(durable, SETTINGS_NAME)
+    return os.path.join(CONTENT, SETTINGS_NAME)
+
+
+def _settings_shared_ok():
+    """True when this deployment has opted into one settings file for everyone."""
+    return str(os.environ.get("ANIMA_UI_SETTINGS", "")).strip().lower() in ("1", "true", "yes", "on")
 
 
 def apply_size(aw, ah, mp, w, h):
@@ -2017,14 +2044,37 @@ def pick_preset(name):
 
 
 def save_settings(*vals):
-    return {k: v for k, v in zip(SETTING_KEYS, vals)}
+    """Remember the form, in the browser AND on disk.
+
+    localStorage alone loses everything when the tunnel hands out a new hostname, which is every
+    boot. The file is what actually crosses sessions; the browser copy just avoids a disk read
+    on the common reload.
+    """
+    data = {k: v for k, v in zip(SETTING_KEYS, vals)}
+    path = _settings_path()
+    if path:
+        try:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            _atomic_json(path, data)
+        except Exception as exc:
+            # A settings convenience must never take the UI down with it.
+            print(f"settings: could not persist ({type(exc).__name__}: {exc})", flush=True)
+    return data
 
 
 def restore_settings(saved):
+    """Browser value first, then the opt-in file, then leave the widgets alone."""
     import gradio as gr
-    if not isinstance(saved, dict):
+    data = saved if isinstance(saved, dict) else {}
+    if not data:
+        path = _settings_path()
+        if path:
+            data = _read_json(path) or {}
+    if not isinstance(data, dict) or not data:
         return [gr.update() for _ in SETTING_KEYS]
-    return [gr.update() if saved.get(name) is None else gr.update(value=saved[name])
+    return [gr.update() if data.get(name) is None else gr.update(value=data[name])
             for name in SETTING_KEYS]
 
 
