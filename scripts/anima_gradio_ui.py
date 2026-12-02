@@ -901,11 +901,28 @@ def _filter_loras(query=""):
 
 
 def _loaded_loras():
-    """What the RUNNING server merged, read back from its own boot log.
+    """What the RUNNING server merged.
 
-    None  -> no boot log to judge from.
-    []    -> the server booted with no LoRA.
+    None  -> nothing to judge from.
+    []    -> no LoRA in effect.
+
+    The boot log only knows the merge that happened at BOOT, so after a hot swap it kept saying
+    "no LoRA configured" and the panel reported "none — base model" over weights the server had
+    just replaced. The progress record is per-run and authoritative (`lora_swapped`,
+    `auto_swap_merged`), so it is consulted first and the boot log is only the fallback for runs
+    that carried no LoRA tags at all.
     """
+    prog = _read_prog() or {}
+    if prog.get("lora_swapped"):
+        names = []
+        for item in prog.get("lora_requested") or []:
+            path = str((item or {}).get("path") or "")
+            if path:
+                names.append(os.path.basename(path))
+        return names
+    if prog.get("lora_skipped_reason") or prog.get("auto_swap_error"):
+        return []
+
     try:
         with open(LAUNCH_LOG, encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
@@ -932,12 +949,32 @@ def _lora_state_html(note="", pct=None):
     import html as _html
 
     loaded = _loaded_loras()
+    prog = _read_prog() or {}
     if loaded is None:
-        body = "unknown (no boot log yet)"
+        body = "unknown (no run yet)"
     elif not loaded:
         body = "none — base model"
     else:
         body = ", ".join(f"<code>{_html.escape(x)}</code>" for x in loaded)
+        # Say what the merge actually did: a tag that resolves but merges 0 targets looks
+        # identical to success in the image, and that is not the same as "not applied".
+        merged = prog.get("auto_swap_merged")
+        secs = prog.get("auto_swap_seconds")
+        bits = []
+        if merged is not None:
+            bits.append(f"{merged} targets")
+        if secs is not None:
+            bits.append(f"{secs}s")
+        if bits:
+            body += f" ({', '.join(bits)})"
+
+    # A tag that named something uninstalled, or a swap that threw, must not read as "base
+    # model": the user needs to know it was requested and why it did not take.
+    skip = prog.get("lora_skipped_reason")
+    if skip:
+        body = f"not applied — {_html.escape(str(skip))}"
+    elif prog.get("auto_swap_error"):
+        body = "not applied — swap failed (see the server log)"
     out = f"<div class='lora-state'>In the running server: {body}</div>"
 
     # A link download in flight (or just finished) belongs in this panel: it is
