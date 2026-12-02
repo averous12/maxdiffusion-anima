@@ -65,6 +65,24 @@ def _values_restored(out):
     return {k: (v or {}).get("value") for k, v in zip(ui.SETTING_KEYS, out)}
 
 
+def t_the_encryption_key_is_stable():
+    """The actual cause: BrowserState's secret defaults to random PER PROCESS.
+
+    With a random key each start, the stored blob cannot be decrypted by the next UI process, so
+    `preprocess()` returns `default_value` and every session looked like a fresh install -- even
+    on a named tunnel with a stable origin and a stable storage_key.
+    """
+    from gradio.components import BrowserState
+    demo = ui.build()
+    states = [b for b in demo.blocks.values() if isinstance(b, BrowserState)]
+    assert states, "no BrowserState in the app -- settings would not persist at all"
+    for st in states:
+        assert getattr(st, "secret", None) == ui.STATE_SECRET, (
+            "BrowserState secret is not the stable one; localStorage cannot be decrypted by the "
+            "next process")
+        assert st.storage_key == "anima_settings_v1", st.storage_key
+
+
 def t_default_writes_nothing():
     """The sharing contract: no opt-in, no shared file."""
     d = tempfile.mkdtemp()
@@ -144,7 +162,8 @@ def t_a_corrupt_file_is_ignored():
     assert got["prompt"] is None, got
 
 
-for name, fn in [("default mode writes nothing (sharing contract)", t_default_writes_nothing),
+for name, fn in [("the encryption key is stable across processes", t_the_encryption_key_is_stable),
+                 ("default mode writes nothing (sharing contract)", t_default_writes_nothing),
                  ("opt-in writes into the durable dir", t_opt_in_writes_to_the_durable_dir),
                  ("a new session restores from the file", t_new_session_restores_from_the_file),
                  ("browser state still wins", t_browser_state_still_wins),

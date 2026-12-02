@@ -1995,6 +1995,13 @@ SETTING_KEYS = ["prompt", "neg", "prompt_style", "tags", "steps", "guidance",
                 "seed", "preview_every", "batch_count", "aspect_w", "aspect_h",
                 "mp_target", "width", "height"]
 SETTINGS_NAME = "anima_ui_settings.json"
+# BrowserState stores its blob in localStorage ENCRYPTED, and its key defaults to 16 random
+# characters PER PROCESS. A stable storage_key is therefore not enough: the next UI process gets
+# a new key, cannot decrypt what the last one wrote, preprocess() falls back to default_value, and
+# the form comes back empty on every start -- named tunnel or not. This value is obfuscation
+# against casual local access, not a secret, so a fixed constant is the right answer; override it
+# if you want the blobs to be unreadable across deployments.
+STATE_SECRET = os.environ.get("ANIMA_UI_STATE_SECRET") or "anima-ui-settings-v1-stable"
 
 
 def _settings_path():
@@ -2394,7 +2401,8 @@ def build():
         # ---- persisted settings (browser localStorage) --------------------------
         # Gr.BrowserState keeps a JSON blob in localStorage, so the prompt and the
         # rest of the form survive a reload or a fresh browser session.
-        settings = gr.BrowserState(default_value=None, storage_key="anima_settings_v1")
+        settings = gr.BrowserState(default_value=None, storage_key="anima_settings_v1",
+                                  secret=STATE_SECRET)
         setting_inputs = [prompt, neg, prompt_style, tags, steps, guidance, seed,
                           preview_every, batch_count, aspect_w, aspect_h, mp_target,
                           width, height]
